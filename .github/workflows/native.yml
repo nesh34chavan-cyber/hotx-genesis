@@ -65,6 +65,11 @@ jobs:
           for i in $(seq 1 30); do
             if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="1000000")'; then
               echo "PASS native HOTX transfer"
+              for sample in 1 2 3 4 5; do
+                "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+                sleep 3
+              done
+              echo "PASS observed supply stability"
               exit 0
             fi
             sleep 1
