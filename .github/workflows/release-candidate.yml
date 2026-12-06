@@ -156,12 +156,18 @@ jobs:
           echo "PASS native governance"
           # Test distribution using existing coins paid as transaction fees.
           R=$("$B" keys show partnerships -a --keyring-backend test --home "$H")
-          "$B" tx bank send liquidity "$R" 1000000uhotx --fees 100000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
-          for i in $(seq 1 30); do
-            if "$B" query distribution rewards "$D" "$V" --home "$H" -o json | jq -e 'any(.rewards[]?; .denom=="uhotx" and (.amount|tonumber)>0)'; then break; fi
+          "$B" tx bank send liquidity "$R" 1000000uhotx --fees 100000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json > "$RUNNER_TEMP/fee-tx.json"
+          TX=$(jq -er 'select(.code == 0) | .txhash' "$RUNNER_TEMP/fee-tx.json")
+          for i in $(seq 1 45); do
+            if "$B" query tx "$TX" --home "$H" -o json > "$RUNNER_TEMP/fee-confirmed.json" 2>/dev/null; then break; fi
             sleep 1
           done
-          "$B" query distribution rewards "$D" "$V" --home "$H" -o json | jq -e 'any(.rewards[]?; .denom=="uhotx" and (.amount|tonumber)>0)'
+          jq -e '(.tx_response // .) | (.code == 0 and (.height|tonumber)>0)' "$RUNNER_TEMP/fee-confirmed.json"
+          for i in $(seq 1 30); do
+            if "$B" query distribution rewards "$D" --home "$H" -o json | jq -e --arg validator "$V" 'any(.rewards[]? | select((.validator_address // .validatorAddress) == $validator) | (.reward // .rewards // [])[]?; if type == "string" then if test("^[0-9]+([.][0-9]+)?uhotx$") then (sub("uhotx$"; "") | tonumber) > 0 else false end elif type == "object" then .denom == "uhotx" and (.amount | tonumber) > 0 else false end)'; then break; fi
+            sleep 1
+          done
+          "$B" query distribution rewards "$D" --home "$H" -o json | tee "$RUNNER_TEMP/rewards.json" | tee /dev/stderr | jq -e --arg validator "$V" 'any(.rewards[]? | select((.validator_address // .validatorAddress) == $validator) | (.reward // .rewards // [])[]?; if type == "string" then if test("^[0-9]+([.][0-9]+)?uhotx$") then (sub("uhotx$"; "") | tonumber) > 0 else false end elif type == "object" then .denom == "uhotx" and (.amount | tonumber) > 0 else false end)'
           before=$("$B" query bank balances "$D" --home "$H" -o json | jq -er '.balances[] | select(.denom=="uhotx") | .amount')
           "$B" tx distribution withdraw-rewards "$V" --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
           for i in $(seq 1 30); do
@@ -183,7 +189,7 @@ jobs:
               echo "PASS observed supply stability"
               mkdir -p "$RUNNER_TEMP/hotx-release"
               cp "$B" "$RUNNER_TEMP/hotx-release/hotxd-linux-amd64"
-              (cd "$RUNNER_TEMP/hotx-release" && sha256sum hotxd-linux-amd64 > SHA256SUMS)
+              (cd "$RUNNER_TEMP/hotx-release" && sha256sum hotxd-linux-amd64 > SHA256SUMS && sha256sum -c SHA256SUMS)
               exit 0
             fi
             sleep 1
