@@ -1,0 +1,97 @@
+name: HOTX Validator Network
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/validators.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validators:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+
+      - name: Install CometBFT
+        run: |
+          go install github.com/cometbft/cometbft/cmd/cometbft@v0.38.17
+
+      - name: Four validator network test
+        shell: bash
+        run: |
+          set -euo pipefail
+          B="$(go env GOPATH)/bin/cometbft"
+
+          "$B" testnet --v 4 --o "$RUNNER_TEMP/net"
+          cd "$RUNNER_TEMP/net"
+
+          for i in 0 1 2 3; do
+            sed -i "s/26656/$((26656+i*10))/g; s/26657/$((26657+i*10))/g; s/26658/$((26658+i*10))/g; s/6060/$((6060+i*10))/g" node$i/config/config.toml
+          done
+
+          peers=""
+          for i in 0 1 2 3; do
+            id=$("$B" show-node-id --home node$i)
+            peers="$peers,$id@127.0.0.1:$((26656+i*10))"
+          done
+
+          start() {
+            "$B" start --home node$1 \
+              --proxy_app=kvstore \
+              --p2p.persistent_peers="${peers#,}" \
+              --p2p.allow_duplicate_ip=true \
+              >node$1.log 2>&1 &
+            pid=$!
+          }
+
+          height() {
+            curl -fsS "http://127.0.0.1:$((26657+$1*10))/status" |
+              jq -er '.result.sync_info.latest_block_height|tonumber'
+          }
+
+          waitheight() {
+            for j in $(seq 1 90); do
+              h=$(height "$1" 2>/dev/null || echo 0)
+              if (( h >= $2 )); then return; fi
+              sleep 1
+            done
+            return 1
+          }
+
+          start 0; p0=$pid
+          start 1; p1=$pid
+          start 2; p2=$pid
+          start 3; p3=$pid
+
+          trap 'jobs -pr | xargs -r kill; tail -n 15 node*.log' EXIT
+
+          waitheight 0 5
+          h=$(height 0)
+          echo "PASS initial block production"
+
+          kill "$p0"
+          wait "$p0" || true
+          waitheight 1 "$((h+5))"
+          echo "PASS one validator outage"
+
+          kill "$p1"
+          wait "$p1" || true
+          sleep 5
+          h=$(height 2)
+          sleep 8
+          test "$(height 2)" = "$h"
+          echo "PASS quorum loss halt"
+
+          start 0
+          waitheight 2 "$((h+3))"
+          start 1
+          waitheight 1 "$((h+3))"
+          echo "PASS recovery"
+          
