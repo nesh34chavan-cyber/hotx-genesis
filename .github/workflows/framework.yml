@@ -3,6 +3,8 @@ name: HOTX Framework Build
 on:
   push:
     branches: [main]
+    paths:
+      - '.github/workflows/framework.yml'
   workflow_dispatch:
 
 permissions:
