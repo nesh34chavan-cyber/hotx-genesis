@@ -46,3 +46,20 @@ jobs:
           except ValueError: print('PASS five negative cases')
           else: raise RuntimeError('Accepted shifted allocation')
           PY
+      - name: Genesis verifier fixture tests
+        run: |
+          PYTHONPATH=economics python3 - <<'PY'
+          import json,copy
+          from check_genesis import check
+          p=json.load(open('economics/genesis-policy.json'))
+          a={k:'fixture-'+k for k in p['allocations']}
+          g={'chain_id':p['chain_id'],'app_state':{'bank':{'balances':[{'address':a[k],'coins':[{'denom':'uhotx','amount':v}]} for k,v in p['allocations'].items()],'supply':[{'denom':'uhotx','amount':p['max_supply_base']}]},'staking':{'params':{'bond_denom':'uhotx'}}}}
+          check(g,a,p)
+          for field in ['supply','balances']:
+              q=copy.deepcopy(g)
+              q['app_state']['bank'][field]=[]
+              try: check(q,a,p)
+              except ValueError: continue
+              raise RuntimeError('accepted invalid '+field)
+          print('PASS two negative genesis fixtures')
+          PY
