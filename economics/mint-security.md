@@ -1,0 +1,3 @@
+# HOTX mint security requirements
+The reference simapp is not a capped production application. Zero inflation is not a hard cap.
+Production must remove mint module permissions and disable issuance paths, including governance parameter changes and privileged module calls. Review all bank keeper MintCoins call sites, genesis import and upgrade handlers. Disable bridges and token factory until reviewed. Use reserve transfers for rewards. Test unauthorized mint, governance attempts, module mint, upgrades and supply invariance across transfers and staking. No mainnet release until these tests pass against the actual production binary.
