@@ -1,0 +1,27 @@
+name: HOTX Mint Security Inventory
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/mint-inventory.yml'
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect pinned SDK issuance paths
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git sdk
+          cd sdk
+          mkdir -p "$RUNNER_TEMP/inventory"
+          git grep -n -E 'MintCoins\(|WithMintCoinsRestriction|authtypes.Minter|Permissions:.*[Mm]inter' -- simapp x > "$RUNNER_TEMP/inventory/issuance.txt"
+          git grep -n -E 'MintCoins|UpdateParams|Minter' -- x/mint > "$RUNNER_TEMP/inventory/mint-module.txt"
+          git grep -n -E 'ModuleAccountPermissions|MaccPerms|mintmodule|minttypes|mint.Module' -- simapp > "$RUNNER_TEMP/inventory/application.txt" || true
+          cat "$RUNNER_TEMP/inventory/application.txt"
+          test -s "$RUNNER_TEMP/inventory/issuance.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-mint-inventory
+          path: ${{ runner.temp }}/inventory
