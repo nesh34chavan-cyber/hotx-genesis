@@ -64,7 +64,7 @@ jobs:
           G="$H/config/genesis.json"
           jq '.app_state.staking.params.bond_denom="uhotx" | .app_state.mint.params.mint_denom="uhotx" | .app_state.mint.params.inflation_min="0.000000000000000000" | .app_state.mint.params.inflation_max="0.000000000000000000" | .app_state.mint.minter.inflation="0.000000000000000000" | .app_state.crisis.constant_fee.denom="uhotx"' "$G" > "$G.tmp"
           mv "$G.tmp" "$G"
-          jq '.app_state.gov.params.min_deposit=[{"denom":"uhotx","amount":"1000000"}] | .app_state.gov.params.voting_period="30s"' "$G" > "$G.tmp"
+          jq '.app_state.gov.params.min_deposit=[{"denom":"uhotx","amount":"1000000"}] | .app_state.gov.params.voting_period="30s" | .app_state.gov.params.expedited_voting_period="15s" | .app_state.gov.params.expedited_min_deposit=[{"denom":"uhotx","amount":"5000000"}]' "$G" > "$G.tmp"
           mv "$G.tmp" "$G"
           "$B" keys add validator --keyring-backend test --home "$H" >/dev/null 2>&1
           "$B" keys add recipient --keyring-backend test --home "$H" >/dev/null 2>&1
