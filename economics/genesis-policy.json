@@ -1,0 +1,20 @@
+{
+  "chain_id": "hotx-dev-1",
+  "symbol": "HOTX",
+  "denom": "uhotx",
+  "decimals": 6,
+  "max_supply_base": "100000000000000",
+  "allocations": {
+    "community_rewards": "30000000000000",
+    "liquidity": "20000000000000",
+    "treasury": "20000000000000",
+    "founders": "15000000000000",
+    "development": "10000000000000",
+    "partnerships": "5000000000000"
+  },
+  "founder_vesting": {
+    "months": 48,
+    "cliff_months": 12
+  },
+  "minting": false
+}
