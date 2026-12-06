@@ -1,0 +1,35 @@
+name: HOTX Framework Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  framework:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+
+      - name: Install CometBFT
+        run: |
+          go install github.com/cometbft/cometbft/cmd/cometbft@v0.38.17
+          "$(go env GOPATH)/bin/cometbft" version
+
+      - name: Download Cosmos SDK
+        run: |
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git sdk
+
+      - name: Test Cosmos SDK
+        run: |
+          cd sdk
+          go test ./types -count=1
