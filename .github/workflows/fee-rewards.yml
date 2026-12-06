@@ -156,12 +156,18 @@ jobs:
           echo "PASS native governance"
           # Test distribution using existing coins paid as transaction fees.
           R=$("$B" keys show partnerships -a --keyring-backend test --home "$H")
-          "$B" tx bank send liquidity "$R" 1000000uhotx --fees 100000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
-          for i in $(seq 1 30); do
-            if "$B" query distribution rewards "$D" "$V" --home "$H" -o json | jq -e 'any((.rewards // .reward // [])[]? | select(type=="object"); .denom=="uhotx" and (.amount|tonumber)>0)'; then break; fi
+          "$B" tx bank send liquidity "$R" 1000000uhotx --fees 100000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json > "$RUNNER_TEMP/fee-tx.json"
+          TX=$(jq -er 'select(.code == 0) | .txhash' "$RUNNER_TEMP/fee-tx.json")
+          for i in $(seq 1 45); do
+            if "$B" query tx "$TX" --home "$H" -o json > "$RUNNER_TEMP/fee-confirmed.json" 2>/dev/null; then break; fi
             sleep 1
           done
-          "$B" query distribution rewards "$D" "$V" --home "$H" -o json | tee "$RUNNER_TEMP/rewards.json" | jq -e 'any((.rewards // .reward // [])[]? | select(type=="object"); .denom=="uhotx" and (.amount|tonumber)>0)'
+          jq -e '(.tx_response // .) | (.code == 0 and (.height|tonumber)>0)' "$RUNNER_TEMP/fee-confirmed.json"
+          for i in $(seq 1 30); do
+            if "$B" query distribution rewards "$D" "$V" --home "$H" -o json | jq -e 'any(.. | objects | select(.denom? == "uhotx" and has("amount")); (.amount | tonumber) > 0)'; then break; fi
+            sleep 1
+          done
+          "$B" query distribution rewards "$D" "$V" --home "$H" -o json | tee "$RUNNER_TEMP/rewards.json" | jq -e 'any(.. | objects | select(.denom? == "uhotx" and has("amount")); (.amount | tonumber) > 0)'
           before=$("$B" query bank balances "$D" --home "$H" -o json | jq -er '.balances[] | select(.denom=="uhotx") | .amount')
           "$B" tx distribution withdraw-rewards "$V" --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
           for i in $(seq 1 30); do
