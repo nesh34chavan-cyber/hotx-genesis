@@ -202,3 +202,20 @@ jobs:
           path: ${{ runner.temp }}/hotx-release/
           retention-days: 7
           if-no-files-found: error
+      - name: Build Linux ARM64 development binary
+        run: |
+          set -euo pipefail
+          cd sdk/simapp
+          mkdir -p "$RUNNER_TEMP/hotx-arm64"
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$RUNNER_TEMP/hotx-arm64/hotxd-linux-arm64" ./simd
+          cd "$RUNNER_TEMP/hotx-arm64"
+          file hotxd-linux-arm64 | grep -E 'ARM aarch64|ARM64'
+          sha256sum hotxd-linux-arm64 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Upload ARM64 cross-build (runtime unverified)
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotx-development-linux-arm64
+          path: ${{ runner.temp }}/hotx-arm64/
+          retention-days: 7
+          if-no-files-found: error
