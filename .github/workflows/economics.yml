@@ -26,3 +26,23 @@ jobs:
           assert p['founder_vesting']=={'months':48,'cliff_months':12}
           print('PASS genesis policy arithmetic and declared constraints')
           PY
+      - name: Strict policy and mutation tests
+        run: |
+          python3 economics/validate_policy.py
+          PYTHONPATH=economics python3 - <<'PY'
+          import copy,json
+          from validate_policy import validate
+          p=json.load(open('economics/genesis-policy.json'))
+          for key,value in [('minting',True),('decimals',18),('max_supply_base','100000000000001'),('founder_vesting',{'months':1,'cliff_months':0})]:
+              q=copy.deepcopy(p)
+              q[key]=value
+              try: validate(q)
+              except ValueError: continue
+              raise RuntimeError('Accepted invalid '+key)
+          q=copy.deepcopy(p)
+          q['allocations']['founders']='15000000000001'
+          q['allocations']['treasury']='19999999999999'
+          try: validate(q)
+          except ValueError: print('PASS five negative cases')
+          else: raise RuntimeError('Accepted shifted allocation')
+          PY
