@@ -164,10 +164,10 @@ jobs:
           done
           jq -e '(.tx_response // .) | (.code == 0 and (.height|tonumber)>0)' "$RUNNER_TEMP/fee-confirmed.json"
           for i in $(seq 1 30); do
-            if "$B" query distribution rewards "$D" "$V" --home "$H" -o json | jq -e 'any(.. | objects | select(.denom? == "uhotx" and has("amount")); (.amount | tonumber) > 0)'; then break; fi
+            if "$B" query distribution rewards "$D" --home "$H" -o json | jq -e --arg validator "$V" 'any(.rewards[]? | select((.validator_address // .validatorAddress) == $validator) | (.reward // .rewards // [])[]?; .denom == "uhotx" and (.amount | tonumber) > 0)'; then break; fi
             sleep 1
           done
-          "$B" query distribution rewards "$D" "$V" --home "$H" -o json | tee "$RUNNER_TEMP/rewards.json" | jq -e 'any(.. | objects | select(.denom? == "uhotx" and has("amount")); (.amount | tonumber) > 0)'
+          "$B" query distribution rewards "$D" --home "$H" -o json | tee "$RUNNER_TEMP/rewards.json" | tee /dev/stderr | jq -e --arg validator "$V" 'any(.rewards[]? | select((.validator_address // .validatorAddress) == $validator) | (.reward // .rewards // [])[]?; .denom == "uhotx" and (.amount | tonumber) > 0)'
           before=$("$B" query bank balances "$D" --home "$H" -o json | jq -er '.balances[] | select(.denom=="uhotx") | .amount')
           "$B" tx distribution withdraw-rewards "$V" --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
           for i in $(seq 1 30); do
