@@ -34,6 +34,7 @@ jobs:
 
           for i in 0 1 2 3; do
             sed -i "s/26656/$((26656+i*10))/g; s/26657/$((26657+i*10))/g; s/26658/$((26658+i*10))/g; s/6060/$((6060+i*10))/g" node$i/config/config.toml
+            sed -i 's/^allow_duplicate_ip = false/allow_duplicate_ip = true/; s/^addr_book_strict = true/addr_book_strict = false/' node$i/config/config.toml
           done
 
           peers=""
@@ -46,7 +47,6 @@ jobs:
             "$B" start --home node$1 \
               --proxy_app=kvstore \
               --p2p.persistent_peers="${peers#,}" \
-              --p2p.allow_duplicate_ip=true \
               >node$1.log 2>&1 &
             pid=$!
           }
