@@ -1,0 +1,171 @@
+name: HOTX Governance Regression
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/governance.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Build upstream reference application
+        run: |
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git sdk
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("sdk/x/bank/keeper/keeper.go")
+          s=p.read_text()
+          pattern=r'(func \([^\n]+\) MintCoins\([^\n]+\) error \{)'
+          s,n=re.subn(pattern,lambda m:m.group(0)+'\n\tfor _, coin := range amounts {\n\t\tif coin.Denom == "uhotx" && coin.Amount.IsPositive() { return fmt.Errorf("HOTX issuance disabled") }\n\t}',s)
+          assert n==1, "MintCoins signature changed"
+          if '"fmt"' not in s:
+              s=s.replace('import (','import (\n "fmt"',1)
+          p.write_text(s)
+          PY
+          git -C sdk diff -- x/bank/keeper/keeper.go
+          cat > sdk/x/bank/keeper/hotx_guard_test.go <<'GO'
+          package keeper
+          import (
+              "context"
+              "testing"
+              sdk "github.com/cosmos/cosmos-sdk/types"
+          )
+          func TestHOTXRejectPositiveMint(t *testing.T) {
+              var k BaseKeeper
+              for _, module := range []string{"mint", "distribution", "unknown"} {
+                  err := k.MintCoins(context.Background(), module, sdk.NewCoins(sdk.NewInt64Coin("uhotx", 1)))
+                  if err == nil || err.Error() != "HOTX issuance disabled" {
+                      t.Fatalf("module %s: expected explicit mint rejection, got %v", module, err)
+                  }
+              }
+          }
+          GO
+          (cd sdk && go test ./x/bank/keeper -run '^TestHOTXRejectPositiveMint$' -count=1 -v)
+          cd sdk/simapp
+          go list -m -json github.com/cosmos/cosmos-sdk | jq -e '.Replace.Dir != null'
+          go build -o "$RUNNER_TEMP/simd" ./simd
+      - uses: actions/checkout@v4
+        with:
+          path: hotx-policy
+      - name: Initialize native HOTX denomination
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          H="$RUNNER_TEMP/hotx"
+          "$B" init hotx --chain-id hotx-dev-1 --home "$H"
+          G="$H/config/genesis.json"
+          jq '.app_state.staking.params.bond_denom="uhotx" | .app_state.mint.params.mint_denom="uhotx" | .app_state.mint.params.inflation_min="0.000000000000000000" | .app_state.mint.params.inflation_max="0.000000000000000000" | .app_state.mint.minter.inflation="0.000000000000000000" | .app_state.crisis.constant_fee.denom="uhotx"' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          jq '.app_state.gov.params.min_deposit=[{"denom":"uhotx","amount":"1000000"}] | .app_state.gov.params.voting_period="30s"' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          "$B" keys add validator --keyring-backend test --home "$H" >/dev/null 2>&1
+          "$B" keys add recipient --keyring-backend test --home "$H" >/dev/null 2>&1
+          P="$GITHUB_WORKSPACE/hotx-policy/economics"
+          python3 - "$P/genesis-policy.json" <<'PY' > "$RUNNER_TEMP/allocations.tsv"
+          import json,sys
+          for k,v in json.load(open(sys.argv[1]))["allocations"].items():
+              print(k,v,sep="\t")
+          PY
+          echo '{}' > "$RUNNER_TEMP/addresses.json"
+          while read -r name amount; do
+            "$B" keys add "$name" --keyring-backend test --home "$H" >/dev/null 2>&1
+            addr=$("$B" keys show "$name" -a --keyring-backend test --home "$H")
+            if [ "$name" = founders ]; then
+              now=$(date +%s)
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --vesting-amount "${amount}uhotx" --vesting-end-time "$((now+126230400))" --home "$H"
+            else
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H"
+            fi
+            jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+            mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+          done < "$RUNNER_TEMP/allocations.tsv"
+          python3 "$P/check_genesis.py" "$G" "$RUNNER_TEMP/addresses.json"
+          founder=$(jq -r .founders "$RUNNER_TEMP/addresses.json")
+          python3 - "$G" "$founder" <<'PY'
+          import json,sys,datetime,calendar
+          p,a=sys.argv[1:]
+          g=json.load(open(p))
+          t=datetime.datetime.fromisoformat(g["genesis_time"].replace("Z","+00:00"))
+          start=int(t.timestamp())
+          def month(n):
+              y,m=divmod(t.year*12+t.month-1+n,12)
+              return int(t.replace(year=y,month=m+1,day=min(t.day,calendar.monthrange(y,m+1)[1])).timestamp())
+          periods=[]
+          prev=start
+          for n in range(12,49):
+              end=month(n)
+              periods.append({"length":str(end-prev),"amount":[{"denom":"uhotx","amount":str(3750000000000 if n==12 else 312500000000)}]})
+              prev=end
+          assert sum(int(x["amount"][0]["amount"]) for x in periods)==15000000000000
+          for i,x in enumerate(g["app_state"]["auth"]["accounts"]):
+              if x.get("base_vesting_account",{}).get("base_account",{}).get("address")==a:
+                  b=x["base_vesting_account"]
+                  b["end_time"]=str(prev)
+                  g["app_state"]["auth"]["accounts"][i]={"@type":"/cosmos.vesting.v1beta1.PeriodicVestingAccount","base_vesting_account":b,"start_time":str(start),"vesting_periods":periods}
+                  break
+          else:
+              raise RuntimeError("Founder account missing")
+          with open(p,"w") as f: json.dump(g,f)
+          PY
+          "$B" genesis gentx community_rewards 1000000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H"
+          "$B" genesis collect-gentxs --home "$H"
+          "$B" genesis validate-genesis --home "$H"
+          "$B" start --home "$H" --minimum-gas-prices 0uhotx > "$RUNNER_TEMP/node.log" 2>&1 &
+          trap 'tail -n 40 "$RUNNER_TEMP/node.log"' EXIT
+          for i in $(seq 1 90); do
+            h=$(curl -fsS localhost:26657/status | jq -r '.result.sync_info.latest_block_height' || true)
+            if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= 2 )); then break; fi
+            sleep 1
+          done
+          A=$("$B" keys show recipient -a --keyring-backend test --home "$H")
+          "$B" query bank spendable-balances "$founder" --home "$H" -o json | jq -e '[.balances[] | select(.denom=="uhotx") | .amount | tonumber] | add // 0 | . == 0'
+          if "$B" tx bank send founders "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --gas auto --yes -o json > "$RUNNER_TEMP/forbidden.json" 2>"$RUNNER_TEMP/forbidden.err"; then
+            jq -e '.code != 0' "$RUNNER_TEMP/forbidden.json"
+          else
+            grep -Ei 'insufficient|spendable|vesting' "$RUNNER_TEMP/forbidden.err"
+          fi
+          echo "PASS founder premature spend rejected"
+          V=$("$B" query staking validators --home "$H" -o json | jq -er '.validators[0].operator_address')
+          D=$("$B" keys show development -a --keyring-backend test --home "$H")
+          "$B" tx staking delegate "$V" 10000000uhotx --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+          for i in $(seq 1 30); do
+            if "$B" query staking delegation "$D" "$V" --home "$H" -o json | jq -e '.delegation_response.balance.amount == "10000000"'; then break; fi
+            sleep 1
+          done
+          "$B" query staking delegation "$D" "$V" --home "$H" -o json | jq -e '.delegation_response.balance.amount == "10000000"'
+          echo "PASS native delegation"
+          "$B" tx gov submit-legacy-proposal text --title "HOTX test governance" --description "Local test only" --deposit 1000000uhotx --from community_rewards --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+          for i in $(seq 1 20); do
+            if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'; then break; fi
+            sleep 1
+          done
+          "$B" tx gov vote 1 yes --from community_rewards --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+          for i in $(seq 1 60); do
+            if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'; then break; fi
+            sleep 1
+          done
+          "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'
+          echo "PASS native governance"
+          "$B" tx bank send community_rewards "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --output json > "$RUNNER_TEMP/tx.json"
+          jq -e '.code == 0' "$RUNNER_TEMP/tx.json"
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="1000000")'; then
+              echo "PASS native HOTX transfer"
+              for sample in 1 2 3 4 5; do
+                "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+                sleep 3
+              done
+              echo "PASS observed supply stability"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
