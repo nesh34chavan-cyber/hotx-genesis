@@ -1,0 +1,28 @@
+name: HOTX Economic Policy
+on:
+  push:
+    paths:
+      - 'economics/**'
+      - '.github/workflows/economics.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify genesis supply specification
+        run: |
+          python3 - <<'PY'
+          import json
+          p=json.load(open('economics/genesis-policy.json'))
+          assert p['denom']=='uhotx'
+          assert p['decimals']==6
+          assert int(p['max_supply_base'])==100_000_000*10**6
+          assert sum(map(int,p['allocations'].values()))==int(p['max_supply_base'])
+          assert all(int(v)>0 for v in p['allocations'].values())
+          assert p['minting'] is False
+          assert p['founder_vesting']=={'months':48,'cliff_months':12}
+          print('PASS genesis policy arithmetic and declared constraints')
+          PY
