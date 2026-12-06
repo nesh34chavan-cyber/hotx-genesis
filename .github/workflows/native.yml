@@ -18,8 +18,8 @@ jobs:
       - name: Build upstream reference application
         run: |
           git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git sdk
-          cd sdk
-          go build -o "$RUNNER_TEMP/simd" ./simapp/simd
+          cd sdk/simapp
+          go build -o "$RUNNER_TEMP/simd" ./simd
       - name: Initialize native HOTX denomination
         run: |
           set -euo pipefail
