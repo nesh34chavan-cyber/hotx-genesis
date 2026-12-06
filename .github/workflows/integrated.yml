@@ -1,0 +1,156 @@
+name: HOTX Integrated Release Candidate
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/integrated.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Build upstream reference application
+        run: |
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git sdk
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p=Path("sdk/x/bank/keeper/keeper.go")
+          s=p.read_text()
+          pattern=r'(func \([^\n]+\) MintCoins\([^\n]+\) error \{)'
+          s,n=re.subn(pattern,lambda m:m.group(0)+'\n\tfor _, coin := range amounts {\n\t\tif coin.Denom == "uhotx" && coin.Amount.IsPositive() { return fmt.Errorf("HOTX issuance disabled") }\n\t}',s)
+          assert n==1, "MintCoins signature changed"
+          if '"fmt"' not in s:
+              s=s.replace('import (','import (\n "fmt"',1)
+          p.write_text(s)
+          PY
+          git -C sdk diff -- x/bank/keeper/keeper.go
+          cd sdk/simapp
+          go build -o "$RUNNER_TEMP/simd" ./simd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-linux-amd64-experimental
+          path: ${{ runner.temp }}/simd
+      - uses: actions/checkout@v4
+        with:
+          path: hotx-policy
+      - name: Initialize native HOTX denomination
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          H="$RUNNER_TEMP/hotx"
+          "$B" init hotx --chain-id hotx-dev-1 --home "$H"
+          G="$H/config/genesis.json"
+          jq '.app_state.staking.params.bond_denom="uhotx" | .app_state.mint.params.mint_denom="uhotx" | .app_state.mint.params.inflation_min="0.000000000000000000" | .app_state.mint.params.inflation_max="0.000000000000000000" | .app_state.mint.minter.inflation="0.000000000000000000" | .app_state.crisis.constant_fee.denom="uhotx"' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          "$B" keys add validator --keyring-backend test --home "$H" >/dev/null 2>&1
+          "$B" keys add recipient --keyring-backend test --home "$H" >/dev/null 2>&1
+          P="$GITHUB_WORKSPACE/hotx-policy/economics"
+          python3 - "$P/genesis-policy.json" <<'PY' > "$RUNNER_TEMP/allocations.tsv"
+          import json,sys
+          for k,v in json.load(open(sys.argv[1]))["allocations"].items():
+              print(k,v,sep="\t")
+          PY
+          echo '{}' > "$RUNNER_TEMP/addresses.json"
+          while read -r name amount; do
+            if [ "$name" = treasury ]; then
+              for signer in treasury1 treasury2 treasury3; do
+                "$B" keys add "$signer" --keyring-backend test --home "$H" >/dev/null 2>&1
+              done
+              "$B" keys add treasury --multisig treasury1,treasury2,treasury3 --multisig-threshold 2 --keyring-backend test --home "$H" >/dev/null 2>&1
+            else
+              "$B" keys add "$name" --keyring-backend test --home "$H" >/dev/null 2>&1
+            fi
+            addr=$("$B" keys show "$name" -a --keyring-backend test --home "$H")
+            if [ "$name" = founders ]; then
+              now=$(date +%s)
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --vesting-amount "${amount}uhotx" --vesting-end-time "$((now+126230400))" --home "$H"
+            else
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H"
+            fi
+            jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+            mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+          done < "$RUNNER_TEMP/allocations.tsv"
+          python3 "$P/check_genesis.py" "$G" "$RUNNER_TEMP/addresses.json"
+          founder=$(jq -r .founders "$RUNNER_TEMP/addresses.json")
+          python3 - "$G" "$founder" <<'PY'
+          import json,sys,datetime,calendar
+          p,a=sys.argv[1:]
+          g=json.load(open(p))
+          t=datetime.datetime.fromisoformat(g["genesis_time"].replace("Z","+00:00"))
+          start=int(t.timestamp())
+          def month(n):
+              y,m=divmod(t.year*12+t.month-1+n,12)
+              return int(t.replace(year=y,month=m+1,day=min(t.day,calendar.monthrange(y,m+1)[1])).timestamp())
+          periods=[]
+          prev=start
+          for n in range(12,49):
+              end=month(n)
+              periods.append({"length":str(end-prev),"amount":[{"denom":"uhotx","amount":str(3750000000000 if n==12 else 312500000000)}]})
+              prev=end
+          assert sum(int(x["amount"][0]["amount"]) for x in periods)==15000000000000
+          for i,x in enumerate(g["app_state"]["auth"]["accounts"]):
+              if x.get("base_vesting_account",{}).get("base_account",{}).get("address")==a:
+                  b=x["base_vesting_account"]
+                  b["end_time"]=str(prev)
+                  g["app_state"]["auth"]["accounts"][i]={"@type":"/cosmos.vesting.v1beta1.PeriodicVestingAccount","base_vesting_account":b,"start_time":str(start),"vesting_periods":periods}
+                  break
+          else:
+              raise RuntimeError("Founder account missing")
+          with open(p,"w") as f: json.dump(g,f)
+          PY
+          "$B" genesis gentx community_rewards 1000000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H"
+          "$B" genesis collect-gentxs --home "$H"
+          "$B" genesis validate-genesis --home "$H"
+          "$B" start --home "$H" --minimum-gas-prices 0uhotx > "$RUNNER_TEMP/node.log" 2>&1 &
+          trap 'tail -n 40 "$RUNNER_TEMP/node.log"' EXIT
+          for i in $(seq 1 90); do
+            h=$(curl -fsS localhost:26657/status | jq -r '.result.sync_info.latest_block_height' || true)
+            if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= 2 )); then break; fi
+            sleep 1
+          done
+          A=$("$B" keys show recipient -a --keyring-backend test --home "$H")
+          T=$(jq -r .treasury "$RUNNER_TEMP/addresses.json")
+          K="$RUNNER_TEMP"
+          "$B" tx bank send "$T" "$A" 2000000uhotx --generate-only --chain-id hotx-dev-1 --home "$H" --keyring-backend test --gas 200000 > "$K/unsigned.json"
+          for signer in treasury1 treasury2; do
+            "$B" tx sign "$K/unsigned.json" --from "$signer" --multisig "$T" --chain-id hotx-dev-1 --home "$H" --keyring-backend test --output-document "$K/$signer.json"
+          done
+          if "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/one.json" 2>"$K/one.err"; then
+            "$B" tx broadcast "$K/one.json" --home "$H" -o json > "$K/one-result.json"
+            jq -e '.code != 0' "$K/one-result.json"
+          else
+            grep -Ei 'signature|threshold|signer' "$K/one.err"
+          fi
+          "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" "$K/treasury2.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/two.json"
+          "$B" tx broadcast "$K/two.json" --home "$H" -o json | jq -e '.code == 0'
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'; then
+              echo "PASS treasury two-signature transfer"
+              break
+            fi
+            sleep 1
+          done
+          "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'
+
+          "$B" tx bank send community_rewards "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --output json > "$RUNNER_TEMP/tx.json"
+          jq -e '.code == 0' "$RUNNER_TEMP/tx.json"
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="3000000")'; then
+              echo "PASS native HOTX transfer"
+              for sample in 1 2 3 4 5; do
+                "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+                sleep 3
+              done
+              echo "PASS observed supply stability"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
