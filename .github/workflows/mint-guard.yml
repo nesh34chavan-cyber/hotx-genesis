@@ -31,7 +31,26 @@ jobs:
           p.write_text(s)
           PY
           git -C sdk diff -- x/bank/keeper/keeper.go
+          cat > sdk/x/bank/keeper/hotx_guard_test.go <<'GO'
+          package keeper
+          import (
+              "context"
+              "testing"
+              sdk "github.com/cosmos/cosmos-sdk/types"
+          )
+          func TestHOTXRejectPositiveMint(t *testing.T) {
+              var k BaseKeeper
+              for _, module := range []string{"mint", "distribution", "unknown"} {
+                  err := k.MintCoins(context.Background(), module, sdk.NewCoins(sdk.NewInt64Coin("uhotx", 1)))
+                  if err == nil || err.Error() != "HOTX issuance disabled" {
+                      t.Fatalf("module %s: expected explicit mint rejection, got %v", module, err)
+                  }
+              }
+          }
+          GO
+          (cd sdk && go test ./x/bank/keeper -run '^TestHOTXRejectPositiveMint$' -count=1 -v)
           cd sdk/simapp
+          go list -m -json github.com/cosmos/cosmos-sdk | jq -e '.Replace.Dir != null'
           go build -o "$RUNNER_TEMP/simd" ./simd
       - uses: actions/checkout@v4
         with:
