@@ -41,7 +41,14 @@ jobs:
               print(k,v,sep="\t")
           PY
           echo '{}' > "$RUNNER_TEMP/addresses.json"
-          while IFS=
+          while read -r name amount; do
+            "$B" keys add "$name" --keyring-backend test --home "$H" >/dev/null 2>&1
+            addr=$("$B" keys show "$name" -a --keyring-backend test --home "$H")
+            "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H"
+            jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+            mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+          done < "$RUNNER_TEMP/allocations.tsv"
+          python3 "$P/check_genesis.py" "$G" "$RUNNER_TEMP/addresses.json"
           "$B" genesis gentx community_rewards 1000000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H"
           "$B" genesis collect-gentxs --home "$H"
           "$B" genesis validate-genesis --home "$H"
@@ -54,35 +61,6 @@ jobs:
           done
           A=$("$B" keys show recipient -a --keyring-backend test --home "$H")
           "$B" tx bank send community_rewards "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --output json > "$RUNNER_TEMP/tx.json"
-          jq -e '.code == 0' "$RUNNER_TEMP/tx.json"
-          for i in $(seq 1 30); do
-            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="1000000")'; then
-              echo "PASS native HOTX transfer"
-              exit 0
-            fi
-            sleep 1
-          done
-          exit 1
-\t' read -r name amount; do
-            "$B" keys add "$name" --keyring-backend test --home "$H" >/dev/null 2>&1
-            addr=$("$B" keys show "$name" -a --keyring-backend test --home "$H")
-            "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H"
-            jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
-            mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
-          done < "$RUNNER_TEMP/allocations.tsv"
-          python3 "$P/check_genesis.py" "$G" "$RUNNER_TEMP/addresses.json"
-          "$B" genesis gentx validator 1000000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H"
-          "$B" genesis collect-gentxs --home "$H"
-          "$B" genesis validate-genesis --home "$H"
-          "$B" start --home "$H" --minimum-gas-prices 0uhotx > "$RUNNER_TEMP/node.log" 2>&1 &
-          trap 'tail -n 40 "$RUNNER_TEMP/node.log"' EXIT
-          for i in $(seq 1 90); do
-            h=$(curl -fsS localhost:26657/status | jq -r '.result.sync_info.latest_block_height' || true)
-            if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= 2 )); then break; fi
-            sleep 1
-          done
-          A=$("$B" keys show recipient -a --keyring-backend test --home "$H")
-          "$B" tx bank send validator "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --output json > "$RUNNER_TEMP/tx.json"
           jq -e '.code == 0' "$RUNNER_TEMP/tx.json"
           for i in $(seq 1 30); do
             if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="1000000")'; then
