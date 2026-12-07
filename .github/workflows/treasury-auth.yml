@@ -50,7 +50,7 @@ jobs:
           while read -r name amount; do
             if [ "$name" = community_rewards ]; then
               addr="cosmos1pgu6kl98uc61xhc60q56zevdnmrvyknh5f3xhm"
-              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H"
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H" --module-name hotx_reserve
               jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
               mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
               continue
