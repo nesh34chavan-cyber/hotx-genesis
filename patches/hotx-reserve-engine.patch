@@ -1,0 +1,321 @@
+diff --git a/simapp/app.go b/simapp/app.go
+index 63178f1..b065b5f 100644
+--- a/simapp/app.go
++++ b/simapp/app.go
+@@ -118,6 +118,7 @@ var (
+ 
+ 	// module account permissions
+ 	maccPerms = map[string][]string{
++		"hotx_reserve":                 nil,
+ 		authtypes.FeeCollectorName:     nil,
+ 		distrtypes.ModuleName:          nil,
+ 		minttypes.ModuleName:           {authtypes.Minter},
+diff --git a/simapp/app_config.go b/simapp/app_config.go
+index 13c9a98..7887ad7 100644
+--- a/simapp/app_config.go
++++ b/simapp/app_config.go
+@@ -78,6 +78,7 @@ var (
+ 	// module account permissions
+ 	moduleAccPerms = []*authmodulev1.ModuleAccountPermission{
+ 		{Account: authtypes.FeeCollectorName},
++		{Account: "hotx_reserve"},
+ 		{Account: distrtypes.ModuleName},
+ 		{Account: minttypes.ModuleName, Permissions: []string{authtypes.Minter}},
+ 		{Account: stakingtypes.BondedPoolName, Permissions: []string{authtypes.Burner, stakingtypes.ModuleName}},
+diff --git a/x/bank/keeper/hotx_mint_test.go b/x/bank/keeper/hotx_mint_test.go
+new file mode 100644
+index 0000000..217f3f3
+--- /dev/null
++++ b/x/bank/keeper/hotx_mint_test.go
+@@ -0,0 +1,38 @@
++package keeper
++
++import (
++	"context"
++	"strings"
++	"testing"
++
++	sdk "github.com/cosmos/cosmos-sdk/types"
++)
++
++func TestHOTXMintRejected(t *testing.T) {
++	k := BaseKeeper{}
++
++	for _, module := range []string{
++		"mint", "treasury", "hotx_reserve", "gov",
++	} {
++		t.Run(module, func(t *testing.T) {
++			coins := sdk.NewCoins(
++				sdk.NewInt64Coin("uhotx", 1000000),
++			)
++
++			err := k.MintCoins(
++				context.Background(),
++				module,
++				coins,
++			)
++
++			if err == nil {
++				t.Fatal("Unauthorized HOTX mint accepted")
++			}
++
++			if !strings.Contains(err.Error(),
++				"additional minting prohibited") {
++				t.Fatalf("Unexpected error: %v", err)
++			}
++		})
++	}
++}
+diff --git a/x/bank/keeper/keeper.go b/x/bank/keeper/keeper.go
+index bfa45d2..bf81d59 100644
+--- a/x/bank/keeper/keeper.go
++++ b/x/bank/keeper/keeper.go
+@@ -341,6 +341,10 @@ func (k BaseKeeper) UndelegateCoinsFromModuleToAccount(
+ // MintCoins creates new coins from thin air and adds it to the module account.
+ // It will panic if the module account does not exist or is unauthorized.
+ func (k BaseKeeper) MintCoins(ctx context.Context, moduleName string, amounts sdk.Coins) error {
++	if amounts.AmountOf("uhotx").IsPositive() {
++		return fmt.Errorf("HOTX: additional minting prohibited")
++	}
++
+ 	sdkCtx := sdk.UnwrapSDKContext(ctx)
+ 
+ 	err := k.mintCoinsRestrictionFn(ctx, amounts)
+diff --git a/x/mint/abci.go b/x/mint/abci.go
+index e9108d3..c76a58a 100644
+--- a/x/mint/abci.go
++++ b/x/mint/abci.go
+@@ -42,6 +42,12 @@ func BeginBlocker(ctx context.Context, k keeper.Keeper, ic types.InflationCalcul
+ 	}
+ 
+ 	// mint coins, update supply
++	if params.MintDenom == "uhotx" {
++		reward := sdk.NewInt64Coin("uhotx", 1000000)
++		_, err := k.FundHOTXRewards(ctx, reward)
++		return err
++	}
++
+ 	mintedCoin := minter.BlockProvision(params)
+ 	mintedCoins := sdk.NewCoins(mintedCoin)
+ 
+diff --git a/x/mint/keeper/hotx_reserve.go b/x/mint/keeper/hotx_reserve.go
+new file mode 100644
+index 0000000..f642957
+--- /dev/null
++++ b/x/mint/keeper/hotx_reserve.go
+@@ -0,0 +1,69 @@
++package keeper
++
++import (
++	"context"
++	"fmt"
++
++	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
++
++	sdk "github.com/cosmos/cosmos-sdk/types"
++)
++
++const HOTXReserveModule = "hotx_reserve"
++const HOTXDenom = "uhotx"
++
++type reserveBalanceReader interface {
++	GetBalance(context.Context, sdk.AccAddress, string) sdk.Coin
++}
++
++func (k Keeper) FundHOTXRewards(
++	ctx context.Context,
++	requested sdk.Coin,
++) (sdk.Coin, error) {
++
++	zero := sdk.NewInt64Coin(HOTXDenom, 0)
++
++	if !requested.IsValid() || requested.Denom != HOTXDenom {
++		return zero, fmt.Errorf("invalid HOTX reward")
++	}
++
++	if requested.IsZero() {
++		return zero, nil
++	}
++
++	reader, ok := k.bankKeeper.(reserveBalanceReader)
++	if !ok {
++		return zero, fmt.Errorf("reserve balance reader unavailable")
++	}
++
++	addr := authtypes.NewModuleAddress(HOTXReserveModule)
++	if addr == nil {
++		return zero, fmt.Errorf("HOTX reserve not registered")
++	}
++
++	balance := reader.GetBalance(ctx, addr, HOTXDenom)
++
++	if balance.IsZero() {
++		return zero, nil
++	}
++
++	amount := requested.Amount
++	if amount.GT(balance.Amount) {
++		amount = balance.Amount
++	}
++
++	reward := sdk.NewCoin(HOTXDenom, amount)
++
++	err := k.bankKeeper.SendCoinsFromModuleToModule(
++		ctx,
++		HOTXReserveModule,
++		k.feeCollectorName,
++		sdk.NewCoins(reward),
++	)
++
++	if err != nil {
++		return zero, err
++	}
++
++	return reward, nil
++}
+diff --git a/x/mint/keeper/hotx_reserve_test.go b/x/mint/keeper/hotx_reserve_test.go
+new file mode 100644
+index 0000000..9f827cd
+--- /dev/null
++++ b/x/mint/keeper/hotx_reserve_test.go
+@@ -0,0 +1,140 @@
++package keeper
++
++import (
++	"context"
++	"errors"
++	"testing"
++
++	sdk "github.com/cosmos/cosmos-sdk/types"
++	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
++	minttypes "github.com/cosmos/cosmos-sdk/x/mint/types"
++	"github.com/stretchr/testify/require"
++)
++
++type hotxReserveMock struct {
++	minttypes.BankKeeper
++	balance     sdk.Coin
++	transferred int64
++	fail        bool
++}
++
++func (m *hotxReserveMock) GetBalance(
++	_ context.Context,
++	_ sdk.AccAddress,
++	_ string,
++) sdk.Coin {
++	return m.balance
++}
++
++func (m *hotxReserveMock) SendCoinsFromModuleToModule(
++	_ context.Context,
++	sender string,
++	receiver string,
++	coins sdk.Coins,
++) error {
++	if m.fail {
++		return errors.New("transfer failed")
++	}
++
++	if sender != HOTXReserveModule ||
++		receiver != authtypes.FeeCollectorName {
++		return errors.New("invalid transfer route")
++	}
++
++	amount := coins.AmountOf(HOTXDenom)
++
++	if amount.GT(m.balance.Amount) {
++		return errors.New("insufficient reserve")
++	}
++
++	m.balance = sdk.NewCoin(
++		HOTXDenom,
++		m.balance.Amount.Sub(amount),
++	)
++
++	m.transferred += amount.Int64()
++	return nil
++}
++
++func TestHOTXReserveFunding(t *testing.T) {
++	cases := []struct {
++		name      string
++		balance   int64
++		requested int64
++		expected  int64
++		fail      bool
++	}{
++		{"normal_reward", 1000, 100, 100, false},
++		{"insufficient_reserve", 50, 100, 50, false},
++		{"empty_reserve", 0, 100, 0, false},
++		{"zero_reward", 1000, 0, 0, false},
++		{"exact_exhaustion", 100, 100, 100, false},
++		{"transfer_failure", 1000, 100, 0, true},
++	}
++
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			bank := &hotxReserveMock{
++				balance: sdk.NewInt64Coin(
++					HOTXDenom, tc.balance),
++				fail: tc.fail,
++			}
++
++			k := Keeper{
++				bankKeeper:       bank,
++				feeCollectorName: authtypes.FeeCollectorName,
++			}
++
++			reward, err := k.FundHOTXRewards(
++				context.Background(),
++				sdk.NewInt64Coin(
++					HOTXDenom, tc.requested),
++			)
++
++			if tc.fail {
++				require.Error(t, err)
++			} else {
++				require.NoError(t, err)
++			}
++
++			require.Equal(t, tc.expected,
++				reward.Amount.Int64())
++
++			require.Equal(t, tc.expected,
++				bank.transferred)
++
++			require.Equal(t,
++				tc.balance-tc.expected,
++				bank.balance.Amount.Int64())
++
++			require.Equal(t, tc.balance,
++				bank.balance.Amount.Int64()+
++					bank.transferred)
++		})
++	}
++}
++
++func TestHOTXRepeatedReserveExhaustion(t *testing.T) {
++	bank := &hotxReserveMock{
++		balance: sdk.NewInt64Coin(HOTXDenom, 150),
++	}
++
++	k := Keeper{
++		bankKeeper:       bank,
++		feeCollectorName: authtypes.FeeCollectorName,
++	}
++
++	for _, expected := range []int64{100, 50, 0, 0} {
++		reward, err := k.FundHOTXRewards(
++			context.Background(),
++			sdk.NewInt64Coin(HOTXDenom, 100),
++		)
++
++		require.NoError(t, err)
++		require.Equal(t, expected,
++			reward.Amount.Int64())
++	}
++
++	require.True(t, bank.balance.IsZero())
++	require.Equal(t, int64(150), bank.transferred)
++}
