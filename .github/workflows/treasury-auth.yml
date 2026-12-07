@@ -47,9 +47,20 @@ jobs:
               print(k,v,sep="\t")
           PY
           echo '{}' > "$RUNNER_TEMP/addresses.json"
+          cat > "$RUNNER_TEMP/reserve-address.go" <<'GO'
+          package main
+          import (
+              "fmt"
+              authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+          )
+          func main() {
+              fmt.Println(authtypes.NewModuleAddress("hotx_reserve").String())
+          }
+          GO
           while read -r name amount; do
             if [ "$name" = community_rewards ]; then
-              addr="cosmos1pgu6kl98uc61xhc60q56zevdnmrvyknh5f3xhm"
+              addr=$(cd "$GITHUB_WORKSPACE/sdk" && go run "$RUNNER_TEMP/reserve-address.go")
+              echo "Derived reserve address: $addr"
               "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H" --module-name hotx_reserve
               jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
               mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
