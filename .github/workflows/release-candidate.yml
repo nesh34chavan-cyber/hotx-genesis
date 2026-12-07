@@ -76,7 +76,14 @@ jobs:
           PY
           echo '{}' > "$RUNNER_TEMP/addresses.json"
           while read -r name amount; do
-            "$B" keys add "$name" --keyring-backend test --home "$H" >/dev/null 2>&1
+            if [ "$name" = treasury ]; then
+              for signer in treasury1 treasury2 treasury3; do
+                "$B" keys add "$signer" --keyring-backend test --home "$H" >/dev/null 2>&1
+              done
+              "$B" keys add treasury --multisig treasury1,treasury2,treasury3 --multisig-threshold 2 --keyring-backend test --home "$H" >/dev/null 2>&1
+            else
+              "$B" keys add "$name" --keyring-backend test --home "$H" >/dev/null 2>&1
+            fi
             addr=$("$B" keys show "$name" -a --keyring-backend test --home "$H")
             if [ "$name" = founders ]; then
               now=$(date +%s)
@@ -126,6 +133,28 @@ jobs:
             sleep 1
           done
           A=$("$B" keys show recipient -a --keyring-backend test --home "$H")
+          T=$(jq -r .treasury "$RUNNER_TEMP/addresses.json")
+          K="$RUNNER_TEMP"
+          "$B" tx bank send "$T" "$A" 2000000uhotx --generate-only --chain-id hotx-dev-1 --home "$H" --keyring-backend test --gas 200000 > "$K/unsigned.json"
+          for signer in treasury1 treasury2; do
+            "$B" tx sign "$K/unsigned.json" --from "$signer" --multisig "$T" --chain-id hotx-dev-1 --home "$H" --keyring-backend test --output-document "$K/$signer.json"
+          done
+          if "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/one.json" 2>"$K/one.err"; then
+            "$B" tx broadcast "$K/one.json" --home "$H" -o json > "$K/one-result.json"
+            jq -e '.code != 0' "$K/one-result.json"
+          else
+            grep -Ei 'signature|threshold|signer' "$K/one.err"
+          fi
+          "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" "$K/treasury2.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/two.json"
+          "$B" tx broadcast "$K/two.json" --home "$H" -o json | jq -e '.code == 0'
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'; then
+              echo "PASS treasury two-signature transfer"
+              break
+            fi
+            sleep 1
+          done
+          "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'
           "$B" query bank spendable-balances "$founder" --home "$H" -o json | jq -e '[.balances[] | select(.denom=="uhotx") | .amount | tonumber] | add // 0 | . == 0'
           if "$B" tx bank send founders "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --gas auto --yes -o json > "$RUNNER_TEMP/forbidden.json" 2>"$RUNNER_TEMP/forbidden.err"; then
             jq -e '.code != 0' "$RUNNER_TEMP/forbidden.json"
@@ -180,7 +209,7 @@ jobs:
           "$B" tx bank send community_rewards "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --output json > "$RUNNER_TEMP/tx.json"
           jq -e '.code == 0' "$RUNNER_TEMP/tx.json"
           for i in $(seq 1 30); do
-            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="1000000")'; then
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="3000000")'; then
               echo "PASS native HOTX transfer"
               for sample in 1 2 3 4 5; do
                 "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
