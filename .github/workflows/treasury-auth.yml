@@ -231,10 +231,10 @@ jobs:
               D=$("$B" keys show development -a --keyring-backend test --home "$H")
               V=$("$B" keys show development --bech val -a --keyring-backend test --home "$H")
 
-              "$B" query distribution rewards "$D" "$V" --home "$H" -o json |
+              "$B" query distribution rewards "$D" --home "$H" -o json |
                 tee "$RUNNER_TEMP/rewards.json"
 
-              jq -e 'any(.rewards[]; .denom=="uhotx" and (.amount | tonumber)>0)' "$RUNNER_TEMP/rewards.json"
+              jq -e 'any(.total[]; .denom=="uhotx" and (.amount | tonumber)>0)' "$RUNNER_TEMP/rewards.json"
 
               echo "PASS validator reward accumulation"
 
