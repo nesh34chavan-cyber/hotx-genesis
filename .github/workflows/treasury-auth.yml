@@ -228,6 +228,42 @@ jobs:
                 jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
 
               echo "PASS reward supply conservation"
+              D=$("$B" keys show development -a --keyring-backend test --home "$H")
+              V=$("$B" keys show development --bech val -a --keyring-backend test --home "$H")
+
+              "$B" query distribution rewards "$D" "$V" --home "$H" -o json |
+                tee "$RUNNER_TEMP/rewards.json"
+
+              jq -e 'any(.rewards[]; .denom=="uhotx" and (.amount | tonumber)>0)' "$RUNNER_TEMP/rewards.json"
+
+              echo "PASS validator reward accumulation"
+
+              wallet_balance() {
+                "$B" query bank balances "$D" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              WB=$(wallet_balance)
+
+              "$B" tx distribution withdraw-rewards "$V" --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --gas 300000 --fees 0uhotx --yes -o json > "$RUNNER_TEMP/withdraw.json"
+
+              jq -e '.code == 0' "$RUNNER_TEMP/withdraw.json"
+
+              for attempt in $(seq 1 30); do
+                WA=$(wallet_balance)
+                if [ "$WA" -gt "$WB" ]; then
+                  break
+                fi
+                sleep 1
+              done
+
+              test "$WA" -gt "$WB"
+              echo "PASS validator reward withdrawal"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS post-withdrawal supply conservation"
               echo "PASS observed supply stability"
               exit 0
             fi
