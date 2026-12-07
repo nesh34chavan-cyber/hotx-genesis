@@ -207,6 +207,27 @@ jobs:
                 "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
                 sleep 3
               done
+              R=$(jq -r .community_rewards "$RUNNER_TEMP/addresses.json")
+
+              reserve_balance() {
+                "$B" query bank balances "$R" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              BEFORE=$(reserve_balance)
+              sleep 15
+              AFTER=$(reserve_balance)
+
+              echo "Reserve before: $BEFORE"
+              echo "Reserve after: $AFTER"
+
+              test "$AFTER" -lt "$BEFORE"
+              echo "PASS automatic reserve-funded rewards"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS reward supply conservation"
               echo "PASS observed supply stability"
               exit 0
             fi
