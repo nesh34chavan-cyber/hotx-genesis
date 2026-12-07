@@ -234,7 +234,7 @@ jobs:
               "$B" query distribution rewards "$D" --home "$H" -o json |
                 tee "$RUNNER_TEMP/rewards.json"
 
-              jq -e 'any(.total[]; .denom=="uhotx" and (.amount | tonumber)>0)' "$RUNNER_TEMP/rewards.json"
+              jq -e --arg validator "$V" 'any(.rewards[] | select(.validator_address == $validator) | .reward[]; if type == "string" then test("^[0-9]+(\\.[0-9]+)?uhotx$") and (sub("uhotx$"; "") | tonumber > 0) else .denom == "uhotx" and (.amount | tonumber > 0) end)' "$RUNNER_TEMP/rewards.json"
 
               echo "PASS validator reward accumulation"
 
