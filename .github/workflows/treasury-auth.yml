@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - '.github/workflows/treasury-auth.yml'
+      - 'patches/**'
+      - 'economics/**'
 permissions:
   contents: read
 jobs:
