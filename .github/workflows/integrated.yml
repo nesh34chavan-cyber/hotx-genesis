@@ -315,78 +315,13 @@ jobs:
           for i,h in enumerate(homes):
               p=h/"config/config.toml"; s=p.read_text()
               peers=",".join(f"{ids[j]}@127.0.0.1:{27656+j*10}" for j in range(4) if j!=i)
-              s=re.sub(r'(?m)^persistent_peers = .*
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/hotx-release"
-          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
-          cd "$RUNNER_TEMP/hotx-release"
-          sha256sum simd > SHA256SUMS
-          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hotx-linux-${{ matrix.arch }}-integrated-tested
-          path: ${{ runner.temp }}/hotx-release/
-          if-no-files-found: error
-,f'persistent_peers = "{peers}"',s)
-              s=re.sub(r'(?m)^addr_book_strict = .*
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/hotx-release"
-          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
-          cd "$RUNNER_TEMP/hotx-release"
-          sha256sum simd > SHA256SUMS
-          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hotx-linux-${{ matrix.arch }}-integrated-tested
-          path: ${{ runner.temp }}/hotx-release/
-          if-no-files-found: error
-, 'addr_book_strict = false',s)
-              s=re.sub(r'(?m)^allow_duplicate_ip = .*
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/hotx-release"
-          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
-          cd "$RUNNER_TEMP/hotx-release"
-          sha256sum simd > SHA256SUMS
-          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hotx-linux-${{ matrix.arch }}-integrated-tested
-          path: ${{ runner.temp }}/hotx-release/
-          if-no-files-found: error
-, 'allow_duplicate_ip = true',s)
-              s=re.sub(r'(?m)^external_address = .*
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/hotx-release"
-          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
-          cd "$RUNNER_TEMP/hotx-release"
-          sha256sum simd > SHA256SUMS
-          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hotx-linux-${{ matrix.arch }}-integrated-tested
-          path: ${{ runner.temp }}/hotx-release/
-          if-no-files-found: error
-, 'external_address = ""',s)
+              s=re.sub(r'(?m)^persistent_peers = .*$',f'persistent_peers = "{peers}"',s)
+              s=re.sub(r'(?m)^addr_book_strict = .*$', 'addr_book_strict = false',s)
+              s=re.sub(r'(?m)^allow_duplicate_ip = .*$', 'allow_duplicate_ip = true',s)
+              s=re.sub(r'(?m)^external_address = .*$', 'external_address = ""',s)
               s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26656"',f'laddr = "tcp://127.0.0.1:{27656+i*10}"',s)
               s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26657"',f'laddr = "tcp://127.0.0.1:{27657+i*10}"',s)
-              s=re.sub(r'(?m)^proxy_app = .*
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/hotx-release"
-          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
-          cd "$RUNNER_TEMP/hotx-release"
-          sha256sum simd > SHA256SUMS
-          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hotx-linux-${{ matrix.arch }}-integrated-tested
-          path: ${{ runner.temp }}/hotx-release/
-          if-no-files-found: error
-,f'proxy_app = "tcp://127.0.0.1:{27658+i*10}"',s)
+              s=re.sub(r'(?m)^proxy_app = .*$',f'proxy_app = "tcp://127.0.0.1:{27658+i*10}"',s)
               p.write_text(s)
               p=h/"config/app.toml"; s=p.read_text()
               s=re.sub(r'(?m)^address = "[^"]*:9090"',f'address = "127.0.0.1:{29090+i*10}"',s)
