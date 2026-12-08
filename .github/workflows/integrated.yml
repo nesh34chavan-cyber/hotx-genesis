@@ -299,6 +299,144 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Private four-validator consensus regression
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          N="$RUNNER_TEMP/hotx-quorum"
+          "$B" testnet init-files --v 4 --output-dir "$N" --chain-id hotx-quorum-ci --keyring-backend test > "$RUNNER_TEMP/quorum-init.log" 2>&1
+          # Use isolated loopback ports and the same genesis for all nodes.
+          python3 - "$N" "$B" <<'PY'
+          import pathlib,sys,subprocess,re
+          root=pathlib.Path(sys.argv[1]); binary=sys.argv[2]
+          homes=sorted(root.glob("node*/simd"))
+          assert len(homes)==4, homes
+          ids=[subprocess.check_output([binary,"comet","show-node-id","--home",str(h)],text=True).strip() for h in homes]
+          for i,h in enumerate(homes):
+              p=h/"config/config.toml"; s=p.read_text()
+              peers=",".join(f"{ids[j]}@127.0.0.1:{27656+j*10}" for j in range(4) if j!=i)
+              s=re.sub(r'(?m)^persistent_peers = .*
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hotx-release"
+          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
+          cd "$RUNNER_TEMP/hotx-release"
+          sha256sum simd > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-linux-${{ matrix.arch }}-integrated-tested
+          path: ${{ runner.temp }}/hotx-release/
+          if-no-files-found: error
+,f'persistent_peers = "{peers}"',s)
+              s=re.sub(r'(?m)^addr_book_strict = .*
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hotx-release"
+          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
+          cd "$RUNNER_TEMP/hotx-release"
+          sha256sum simd > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-linux-${{ matrix.arch }}-integrated-tested
+          path: ${{ runner.temp }}/hotx-release/
+          if-no-files-found: error
+, 'addr_book_strict = false',s)
+              s=re.sub(r'(?m)^allow_duplicate_ip = .*
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hotx-release"
+          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
+          cd "$RUNNER_TEMP/hotx-release"
+          sha256sum simd > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-linux-${{ matrix.arch }}-integrated-tested
+          path: ${{ runner.temp }}/hotx-release/
+          if-no-files-found: error
+, 'allow_duplicate_ip = true',s)
+              s=re.sub(r'(?m)^external_address = .*
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hotx-release"
+          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
+          cd "$RUNNER_TEMP/hotx-release"
+          sha256sum simd > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-linux-${{ matrix.arch }}-integrated-tested
+          path: ${{ runner.temp }}/hotx-release/
+          if-no-files-found: error
+, 'external_address = ""',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26656"',f'laddr = "tcp://127.0.0.1:{27656+i*10}"',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26657"',f'laddr = "tcp://127.0.0.1:{27657+i*10}"',s)
+              s=re.sub(r'(?m)^proxy_app = .*
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hotx-release"
+          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
+          cd "$RUNNER_TEMP/hotx-release"
+          sha256sum simd > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-linux-${{ matrix.arch }}-integrated-tested
+          path: ${{ runner.temp }}/hotx-release/
+          if-no-files-found: error
+,f'proxy_app = "tcp://127.0.0.1:{27658+i*10}"',s)
+              p.write_text(s)
+              p=h/"config/app.toml"; s=p.read_text()
+              s=re.sub(r'(?m)^address = "[^"]*:9090"',f'address = "127.0.0.1:{29090+i*10}"',s)
+              s=re.sub(r'(?m)^address = "[^"]*:9091"',f'address = "127.0.0.1:{29091+i*10}"',s)
+              p.write_text(s)
+          PY
+          pids=()
+          cleanup() {
+            for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+            for i in 0 1 2 3; do tail -n 15 "$RUNNER_TEMP/quorum-$i.log" || true; done
+          }
+          trap cleanup EXIT
+          for i in 0 1 2 3; do
+            "$B" start --home "$N/node$i/simd" --minimum-gas-prices 0stake > "$RUNNER_TEMP/quorum-$i.log" 2>&1 &
+            pids+=("$!")
+          done
+          height() { curl -fsS "http://127.0.0.1:$((27657+$1*10))/status" | jq -er '.result.sync_info.latest_block_height'; }
+          wait_height() {
+            for attempt in $(seq 1 90); do
+              h=$(height "$1" 2>/dev/null || echo 0)
+              if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= $2 )); then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          for i in 0 1 2 3; do wait_height "$i" 4; done
+          hash=""
+          for i in 0 1 2 3; do
+            v=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=3" | jq -er '.result.block_id.hash')
+            test -n "$v"
+            if [ -z "$hash" ]; then hash="$v"; else test "$hash" = "$v"; fi
+          done
+          echo "PASS four validators agree on block 3"
+          kill "${pids[3]}"
+          wait "${pids[3]}" || true
+          before=$(height 0)
+          wait_height 0 "$((before+3))"
+          echo "PASS consensus with one validator offline"
+          kill "${pids[2]}"
+          wait "${pids[2]}" || true
+          sleep 8
+          before=$(height 0)
+          sleep 15
+          test "$(height 0)" = "$before"
+          echo "PASS quorum loss halts consensus"
+          "$B" start --home "$N/node2/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-2.log" 2>&1 &
+          pids[2]=$!
+          wait_height 0 "$((before+3))"
+          wait_height 2 "$((before+3))"
+          echo "PASS consensus recovers after validator restart"
       - name: Package only after runtime regression passes
         run: |
           set -euo pipefail
