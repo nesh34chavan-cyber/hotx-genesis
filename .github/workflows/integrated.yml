@@ -10,8 +10,16 @@ permissions:
   contents: read
 jobs:
   native:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
     steps:
       - uses: actions/setup-go@v5
         with:
@@ -30,6 +38,8 @@ jobs:
           CGO_ENABLED=0 go test ./x/bank/keeper ./x/mint/keeper ./x/mint -count=1 -p 1
           cd simapp
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/simd" ./simd
+          test "$(go env GOARCH)" = '${{ matrix.arch }}'
+          "$RUNNER_TEMP/simd" version
           sha256sum "$RUNNER_TEMP/simd"
       - name: Initialize native HOTX denomination
         run: |
@@ -299,6 +309,6 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
       - uses: actions/upload-artifact@v4
         with:
-          name: hotx-linux-amd64-integrated-tested
+          name: hotx-linux-${{ matrix.arch }}-integrated-tested
           path: ${{ runner.temp }}/hotx-release/
           if-no-files-found: error
