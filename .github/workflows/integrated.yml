@@ -37,7 +37,2249 @@ jobs:
           git apply ../hotx-policy/patches/hotx-reserve-engine.patch
           CGO_ENABLED=0 go test ./x/bank/keeper ./x/mint/keeper ./x/mint -count=1 -p 1
           # Fail explicitly if HOTX-specific security regressions disappear or are skipped.
-          CGO_ENABLED=0 go test ./x/bank/keeper -run '^TestHOTXMintRejected
+          CGO_ENABLED=0 go test ./x/bank/keeper -run '^TestHOTXMintRejected          cd simapp
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/simd" ./simd
+          test "$(go env GOARCH)" = '${{ matrix.arch }}'
+          "$RUNNER_TEMP/simd" version
+          sha256sum "$RUNNER_TEMP/simd"
+      - name: Initialize native HOTX denomination
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          H="$RUNNER_TEMP/hotx"
+          "$B" init hotx --chain-id hotx-dev-1 --home "$H"
+          G="$H/config/genesis.json"
+          jq '.app_state.staking.params.bond_denom="uhotx" | .app_state.mint.params.mint_denom="uhotx" | .app_state.mint.params.inflation_min="0.000000000000000000" | .app_state.mint.params.inflation_max="0.000000000000000000" | .app_state.mint.minter.inflation="0.000000000000000000" | .app_state.crisis.constant_fee.denom="uhotx"' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          jq '.app_state.gov.params.min_deposit=[{"denom":"uhotx","amount":"1000000"}] | .app_state.gov.params.voting_period="60s" | .app_state.gov.params.expedited_voting_period="15s" | .app_state.gov.params.expedited_min_deposit=[{"denom":"uhotx","amount":"5000000"}]' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          "$B" keys add validator --keyring-backend test --home "$H" >/dev/null 2>&1
+          "$B" keys add recipient --keyring-backend test --home "$H" >/dev/null 2>&1
+          P="$GITHUB_WORKSPACE/hotx-policy/economics"
+          python3 - "$P/genesis-policy.json" <<'PY' > "$RUNNER_TEMP/allocations.tsv"
+          import json,sys
+          for k,v in json.load(open(sys.argv[1]))["allocations"].items():
+              print(k,v,sep="\t")
+          PY
+          echo '{}' > "$RUNNER_TEMP/addresses.json"
+          cat > "$RUNNER_TEMP/reserve-address.go" <<'GO'
+          package main
+          import (
+              "fmt"
+              authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+          )
+          func main() {
+              fmt.Println(authtypes.NewModuleAddress("hotx_reserve").String())
+          }
+          GO
+          while read -r name amount; do
+            if [ "$name" = community_rewards ]; then
+              addr=$(cd "$GITHUB_WORKSPACE/sdk" && go run "$RUNNER_TEMP/reserve-address.go")
+              echo "Derived reserve address: $addr"
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H" --module-name hotx_reserve
+              jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+              mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+              continue
+            elif [ "$name" = treasury ]; then
+              for signer in treasury1 treasury2 treasury3; do
+                "$B" keys add "$signer" --keyring-backend test --home "$H" >/dev/null 2>&1
+              done
+              "$B" keys add treasury --multisig treasury1,treasury2,treasury3 --multisig-threshold 2 --keyring-backend test --home "$H" >/dev/null 2>&1
+            else
+              "$B" keys add "$name" --keyring-backend test --home "$H" >/dev/null 2>&1
+            fi
+            addr=$("$B" keys show "$name" -a --keyring-backend test --home "$H")
+            if [ "$name" = founders ]; then
+              now=$(date +%s)
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --vesting-amount "${amount}uhotx" --vesting-end-time "$((now+126230400))" --home "$H"
+            else
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H"
+            fi
+            jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+            mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+          done < "$RUNNER_TEMP/allocations.tsv"
+          python3 "$P/check_genesis.py" "$G" "$RUNNER_TEMP/addresses.json"
+          founder=$(jq -r .founders "$RUNNER_TEMP/addresses.json")
+          python3 - "$G" "$founder" <<'PY'
+          import json,sys,datetime,calendar
+          p,a=sys.argv[1:]
+          g=json.load(open(p))
+          t=datetime.datetime.fromisoformat(g["genesis_time"].replace("Z","+00:00"))
+          start=int(t.timestamp())
+          def month(n):
+              y,m=divmod(t.year*12+t.month-1+n,12)
+              return int(t.replace(year=y,month=m+1,day=min(t.day,calendar.monthrange(y,m+1)[1])).timestamp())
+          periods=[]
+          prev=start
+          for n in range(12,49):
+              end=month(n)
+              periods.append({"length":str(end-prev),"amount":[{"denom":"uhotx","amount":str(3750000000000 if n==12 else 312500000000)}]})
+              prev=end
+          assert sum(int(x["amount"][0]["amount"]) for x in periods)==15000000000000
+          for i,x in enumerate(g["app_state"]["auth"]["accounts"]):
+              if x.get("base_vesting_account",{}).get("base_account",{}).get("address")==a:
+                  b=x["base_vesting_account"]
+                  b["end_time"]=str(prev)
+                  g["app_state"]["auth"]["accounts"][i]={"@type":"/cosmos.vesting.v1beta1.PeriodicVestingAccount","base_vesting_account":b,"start_time":str(start),"vesting_periods":periods}
+                  break
+          else:
+              raise RuntimeError("Founder account missing")
+          with open(p,"w") as f: json.dump(g,f)
+          PY
+          python3 - "$G" "$RUNNER_TEMP/addresses.json" <<'PYRESERVE'
+          import json, sys
+          from pathlib import Path
+
+          p = Path(sys.argv[1])
+          g = json.loads(p.read_text())
+          addresses = json.loads(Path(sys.argv[2]).read_text())
+          addr = addresses["community_rewards"]
+          state = g["app_state"]
+          accounts = state["auth"]["accounts"]
+
+          matches = []
+          for i, a in enumerate(accounts):
+              base = a.get("base_account", a)
+              if base.get("address") == addr:
+                  matches.append((i, a, base))
+
+          assert len(matches) == 1, "Reserve account missing or duplicated"
+          i, a, base = matches[0]
+
+          assert a["@type"] in (
+              "/cosmos.auth.v1beta1.BaseAccount",
+              "/cosmos.auth.v1beta1.ModuleAccount"
+          )
+          assert base.get("pub_key") is None
+
+          accounts[i] = {
+              "@type": "/cosmos.auth.v1beta1.ModuleAccount",
+              "base_account": base,
+              "name": "hotx_reserve",
+              "permissions": []
+          }
+
+          bank = state["bank"]
+          balances = [
+              c for b in bank["balances"]
+              if b["address"] == addr
+              for c in b["coins"]
+          ]
+
+          assert balances == [
+              {"denom": "uhotx", "amount": "30000000000000"}
+          ]
+
+          assert bank["supply"] == [
+              {"denom": "uhotx", "amount": "100000000000000"}
+          ]
+
+          p.write_text(json.dumps(g))
+          print("PASS reserve module account")
+          print("PASS reserve allocation")
+          print("PASS fixed genesis supply")
+          PYRESERVE
+          "$B" genesis gentx development 1000000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H"
+          "$B" genesis collect-gentxs --home "$H"
+          "$B" genesis validate-genesis --home "$H"
+          "$B" start --home "$H" --minimum-gas-prices 0uhotx > "$RUNNER_TEMP/node.log" 2>&1 &
+          node_pid=$!
+          trap 'kill "$node_pid" 2>/dev/null || true; wait "$node_pid" 2>/dev/null || true; tail -n 40 "$RUNNER_TEMP/node.log"' EXIT
+          for i in $(seq 1 90); do
+            h=$(curl -fsS localhost:26657/status | jq -r '.result.sync_info.latest_block_height' || true)
+            if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= 2 )); then break; fi
+            sleep 1
+          done
+          A=$("$B" keys show recipient -a --keyring-backend test --home "$H")
+          T=$(jq -r .treasury "$RUNNER_TEMP/addresses.json")
+          K="$RUNNER_TEMP"
+          "$B" tx bank send "$T" "$A" 2000000uhotx --generate-only --chain-id hotx-dev-1 --home "$H" --keyring-backend test --gas 200000 > "$K/unsigned.json"
+          for signer in treasury1 treasury2; do
+            "$B" tx sign "$K/unsigned.json" --from "$signer" --multisig "$T" --chain-id hotx-dev-1 --home "$H" --keyring-backend test --output-document "$K/$signer.json"
+          done
+          if "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/one.json" 2>"$K/one.err"; then
+            "$B" tx broadcast "$K/one.json" --home "$H" -o json > "$K/one-result.json"
+            jq -e '.code != 0' "$K/one-result.json"
+          else
+            grep -Ei 'signature|threshold|signer' "$K/one.err"
+          fi
+          "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" "$K/treasury2.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/two.json"
+          "$B" tx broadcast "$K/two.json" --home "$H" -o json | jq -e '.code == 0'
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'; then
+              echo "PASS treasury two-signature transfer"
+              break
+            fi
+            sleep 1
+          done
+          "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'
+
+          "$B" tx bank send development "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --output json > "$RUNNER_TEMP/tx.json"
+          jq -e '.code == 0' "$RUNNER_TEMP/tx.json"
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="3000000")'; then
+              echo "PASS native HOTX transfer"
+              for sample in 1 2 3 4 5; do
+                "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+                sleep 3
+              done
+              R=$(jq -r .community_rewards "$RUNNER_TEMP/addresses.json")
+
+              reserve_balance() {
+                "$B" query bank balances "$R" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              BEFORE=$(reserve_balance)
+              sleep 15
+              AFTER=$(reserve_balance)
+
+              echo "Reserve before: $BEFORE"
+              echo "Reserve after: $AFTER"
+
+              test "$AFTER" -lt "$BEFORE"
+              echo "PASS automatic reserve-funded rewards"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS reward supply conservation"
+              D=$("$B" keys show development -a --keyring-backend test --home "$H")
+              V=$("$B" keys show development --bech val -a --keyring-backend test --home "$H")
+
+              "$B" query distribution rewards "$D" --home "$H" -o json |
+                tee "$RUNNER_TEMP/rewards.json"
+
+              jq -e --arg validator "$V" 'any(.rewards[] | select(.validator_address == $validator) | .reward[]; if type == "string" then test("^[0-9]+(\\.[0-9]+)?uhotx$") and (sub("uhotx$"; "") | tonumber > 0) else .denom == "uhotx" and (.amount | tonumber > 0) end)' "$RUNNER_TEMP/rewards.json"
+
+              echo "PASS validator reward accumulation"
+
+              wallet_balance() {
+                "$B" query bank balances "$D" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              WB=$(wallet_balance)
+
+              "$B" tx distribution withdraw-rewards "$V" --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --gas 300000 --fees 0uhotx --yes -o json > "$RUNNER_TEMP/withdraw.json"
+
+              jq -e '.code == 0' "$RUNNER_TEMP/withdraw.json"
+
+              for attempt in $(seq 1 30); do
+                WA=$(wallet_balance)
+                if [ "$WA" -gt "$WB" ]; then
+                  break
+                fi
+                sleep 1
+              done
+
+              test "$WA" -gt "$WB"
+              echo "PASS validator reward withdrawal"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS post-withdrawal supply conservation"
+              # Exercise governance on the very same reserve-enabled binary.
+              "$B" tx gov submit-legacy-proposal --type text --title "HOTX integrated regression" --description "Private CI only" --deposit 1000000uhotx --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              for i in $(seq 1 30); do
+                if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'
+              "$B" tx gov vote 1 yes --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              for i in $(seq 1 120); do
+                if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'
+              "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+              echo "PASS integrated governance and supply conservation"
+              echo "PASS observed supply stability"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Private four-validator consensus regression
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          N="$RUNNER_TEMP/hotx-quorum"
+          "$B" testnet init-files --v 4 --output-dir "$N" --chain-id hotx-quorum-ci --keyring-backend test > "$RUNNER_TEMP/quorum-init.log" 2>&1
+          # Use isolated loopback ports and the same genesis for all nodes.
+          python3 - "$N" "$B" <<'PY'
+          import pathlib,sys,subprocess,re
+          root=pathlib.Path(sys.argv[1]); binary=sys.argv[2]
+          homes=sorted(root.glob("node*/simd"))
+          assert len(homes)==4, homes
+          ids=[subprocess.check_output([binary,"comet","show-node-id","--home",str(h)],text=True).strip() for h in homes]
+          for i,h in enumerate(homes):
+              p=h/"config/config.toml"; s=p.read_text()
+              peers=",".join(f"{ids[j]}@127.0.0.1:{27656+j*10}" for j in range(4) if j!=i)
+              s=re.sub(r'(?m)^persistent_peers = .*$',f'persistent_peers = "{peers}"',s)
+              s=re.sub(r'(?m)^addr_book_strict = .*$', 'addr_book_strict = false',s)
+              s=re.sub(r'(?m)^allow_duplicate_ip = .*$', 'allow_duplicate_ip = true',s)
+              s=re.sub(r'(?m)^external_address = .*$', 'external_address = ""',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26656"',f'laddr = "tcp://127.0.0.1:{27656+i*10}"',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26657"',f'laddr = "tcp://127.0.0.1:{27657+i*10}"',s)
+              s=re.sub(r'(?m)^proxy_app = .*$',f'proxy_app = "tcp://127.0.0.1:{27658+i*10}"',s)
+              p.write_text(s)
+              p=h/"config/app.toml"; s=p.read_text()
+              s=re.sub(r'(?m)^address = "[^"]*:9090"',f'address = "127.0.0.1:{29090+i*10}"',s)
+              s=re.sub(r'(?m)^address = "[^"]*:9091"',f'address = "127.0.0.1:{29091+i*10}"',s)
+              p.write_text(s)
+          PY
+          pids=()
+          cleanup() {
+            for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+            for i in 0 1 2 3; do tail -n 15 "$RUNNER_TEMP/quorum-$i.log" || true; done
+          }
+          trap cleanup EXIT
+          for i in 0 1 2 3; do
+            "$B" start --home "$N/node$i/simd" --minimum-gas-prices 0stake > "$RUNNER_TEMP/quorum-$i.log" 2>&1 &
+            pids+=("$!")
+          done
+          height() { curl -fsS "http://127.0.0.1:$((27657+$1*10))/status" | jq -er '.result.sync_info.latest_block_height'; }
+          wait_height() {
+            for attempt in $(seq 1 90); do
+              h=$(height "$1" 2>/dev/null || echo 0)
+              if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= $2 )); then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          for i in 0 1 2 3; do wait_height "$i" 4; done
+          hash=""
+          for i in 0 1 2 3; do
+            v=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=3" | jq -er '.result.block_id.hash')
+            test -n "$v"
+            if [ -z "$hash" ]; then hash="$v"; else test "$hash" = "$v"; fi
+          done
+          echo "PASS four validators agree on block 3"
+          # Compare bank supply at the same committed height on every validator.
+          supply=""
+          for i in 0 1 2 3; do
+            observed=$("$B" query bank total --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height 3 -o json | jq -cer '.supply | select(length > 0) | sort_by(.denom)')
+            if [ -z "$supply" ]; then supply="$observed"; else test "$supply" = "$observed"; fi
+          done
+          echo "PASS four validators agree on bank supply at height 3"
+          kill "${pids[3]}"
+          wait "${pids[3]}" || true
+          before=$(height 0)
+          wait_height 0 "$((before+3))"
+          echo "PASS consensus with one validator offline"
+          kill "${pids[2]}"
+          wait "${pids[2]}" || true
+          sleep 8
+          before=$(height 0)
+          sleep 15
+          test "$(height 0)" = "$before"
+          echo "PASS quorum loss halts consensus"
+          "$B" start --home "$N/node2/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-2.log" 2>&1 &
+          pids[2]=$!
+          wait_height 0 "$((before+3))"
+          wait_height 2 "$((before+3))"
+          echo "PASS consensus recovers after validator restart"
+          recovered=$((before+3))
+          wait_height 1 "$recovered"
+          reference=""
+          for i in 0 1 2; do
+            state=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+            if [ -z "$reference" ]; then reference="$state"; else test "$reference" = "$state"; fi
+          done
+          echo "PASS recovered validators agree on block and application hash"
+          "$B" start --home "$N/node3/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-3.log" 2>&1 &
+          pids[3]=$!
+          wait_height 3 "$recovered"
+          state=$(curl -fsS "http://127.0.0.1:27687/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+          test "$reference" = "$state"
+          echo "PASS fourth validator catches up to recovered application state"
+      - name: Package only after runtime regression passes
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hotx-release"
+          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
+          cd "$RUNNER_TEMP/hotx-release"
+          sha256sum simd > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-linux-${{ matrix.arch }}-integrated-tested
+          path: ${{ runner.temp }}/hotx-release/
+          if-no-files-found: error
+ -count=1 -v | tee "$RUNNER_TEMP/hotx-mint-test.log"
+          grep -F -- '--- PASS: TestHOTXMintRejected ' "$RUNNER_TEMP/hotx-mint-test.log"
+          CGO_ENABLED=0 go test ./x/mint/keeper -run '^TestHOTX(ReserveFunding|RepeatedReserveExhaustion)
+          cd simapp
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/simd" ./simd
+          test "$(go env GOARCH)" = '${{ matrix.arch }}'
+          "$RUNNER_TEMP/simd" version
+          sha256sum "$RUNNER_TEMP/simd"
+      - name: Initialize native HOTX denomination
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          H="$RUNNER_TEMP/hotx"
+          "$B" init hotx --chain-id hotx-dev-1 --home "$H"
+          G="$H/config/genesis.json"
+          jq '.app_state.staking.params.bond_denom="uhotx" | .app_state.mint.params.mint_denom="uhotx" | .app_state.mint.params.inflation_min="0.000000000000000000" | .app_state.mint.params.inflation_max="0.000000000000000000" | .app_state.mint.minter.inflation="0.000000000000000000" | .app_state.crisis.constant_fee.denom="uhotx"' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          jq '.app_state.gov.params.min_deposit=[{"denom":"uhotx","amount":"1000000"}] | .app_state.gov.params.voting_period="60s" | .app_state.gov.params.expedited_voting_period="15s" | .app_state.gov.params.expedited_min_deposit=[{"denom":"uhotx","amount":"5000000"}]' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          "$B" keys add validator --keyring-backend test --home "$H" >/dev/null 2>&1
+          "$B" keys add recipient --keyring-backend test --home "$H" >/dev/null 2>&1
+          P="$GITHUB_WORKSPACE/hotx-policy/economics"
+          python3 - "$P/genesis-policy.json" <<'PY' > "$RUNNER_TEMP/allocations.tsv"
+          import json,sys
+          for k,v in json.load(open(sys.argv[1]))["allocations"].items():
+              print(k,v,sep="\t")
+          PY
+          echo '{}' > "$RUNNER_TEMP/addresses.json"
+          cat > "$RUNNER_TEMP/reserve-address.go" <<'GO'
+          package main
+          import (
+              "fmt"
+              authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+          )
+          func main() {
+              fmt.Println(authtypes.NewModuleAddress("hotx_reserve").String())
+          }
+          GO
+          while read -r name amount; do
+            if [ "$name" = community_rewards ]; then
+              addr=$(cd "$GITHUB_WORKSPACE/sdk" && go run "$RUNNER_TEMP/reserve-address.go")
+              echo "Derived reserve address: $addr"
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H" --module-name hotx_reserve
+              jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+              mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+              continue
+            elif [ "$name" = treasury ]; then
+              for signer in treasury1 treasury2 treasury3; do
+                "$B" keys add "$signer" --keyring-backend test --home "$H" >/dev/null 2>&1
+              done
+              "$B" keys add treasury --multisig treasury1,treasury2,treasury3 --multisig-threshold 2 --keyring-backend test --home "$H" >/dev/null 2>&1
+            else
+              "$B" keys add "$name" --keyring-backend test --home "$H" >/dev/null 2>&1
+            fi
+            addr=$("$B" keys show "$name" -a --keyring-backend test --home "$H")
+            if [ "$name" = founders ]; then
+              now=$(date +%s)
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --vesting-amount "${amount}uhotx" --vesting-end-time "$((now+126230400))" --home "$H"
+            else
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H"
+            fi
+            jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+            mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+          done < "$RUNNER_TEMP/allocations.tsv"
+          python3 "$P/check_genesis.py" "$G" "$RUNNER_TEMP/addresses.json"
+          founder=$(jq -r .founders "$RUNNER_TEMP/addresses.json")
+          python3 - "$G" "$founder" <<'PY'
+          import json,sys,datetime,calendar
+          p,a=sys.argv[1:]
+          g=json.load(open(p))
+          t=datetime.datetime.fromisoformat(g["genesis_time"].replace("Z","+00:00"))
+          start=int(t.timestamp())
+          def month(n):
+              y,m=divmod(t.year*12+t.month-1+n,12)
+              return int(t.replace(year=y,month=m+1,day=min(t.day,calendar.monthrange(y,m+1)[1])).timestamp())
+          periods=[]
+          prev=start
+          for n in range(12,49):
+              end=month(n)
+              periods.append({"length":str(end-prev),"amount":[{"denom":"uhotx","amount":str(3750000000000 if n==12 else 312500000000)}]})
+              prev=end
+          assert sum(int(x["amount"][0]["amount"]) for x in periods)==15000000000000
+          for i,x in enumerate(g["app_state"]["auth"]["accounts"]):
+              if x.get("base_vesting_account",{}).get("base_account",{}).get("address")==a:
+                  b=x["base_vesting_account"]
+                  b["end_time"]=str(prev)
+                  g["app_state"]["auth"]["accounts"][i]={"@type":"/cosmos.vesting.v1beta1.PeriodicVestingAccount","base_vesting_account":b,"start_time":str(start),"vesting_periods":periods}
+                  break
+          else:
+              raise RuntimeError("Founder account missing")
+          with open(p,"w") as f: json.dump(g,f)
+          PY
+          python3 - "$G" "$RUNNER_TEMP/addresses.json" <<'PYRESERVE'
+          import json, sys
+          from pathlib import Path
+
+          p = Path(sys.argv[1])
+          g = json.loads(p.read_text())
+          addresses = json.loads(Path(sys.argv[2]).read_text())
+          addr = addresses["community_rewards"]
+          state = g["app_state"]
+          accounts = state["auth"]["accounts"]
+
+          matches = []
+          for i, a in enumerate(accounts):
+              base = a.get("base_account", a)
+              if base.get("address") == addr:
+                  matches.append((i, a, base))
+
+          assert len(matches) == 1, "Reserve account missing or duplicated"
+          i, a, base = matches[0]
+
+          assert a["@type"] in (
+              "/cosmos.auth.v1beta1.BaseAccount",
+              "/cosmos.auth.v1beta1.ModuleAccount"
+          )
+          assert base.get("pub_key") is None
+
+          accounts[i] = {
+              "@type": "/cosmos.auth.v1beta1.ModuleAccount",
+              "base_account": base,
+              "name": "hotx_reserve",
+              "permissions": []
+          }
+
+          bank = state["bank"]
+          balances = [
+              c for b in bank["balances"]
+              if b["address"] == addr
+              for c in b["coins"]
+          ]
+
+          assert balances == [
+              {"denom": "uhotx", "amount": "30000000000000"}
+          ]
+
+          assert bank["supply"] == [
+              {"denom": "uhotx", "amount": "100000000000000"}
+          ]
+
+          p.write_text(json.dumps(g))
+          print("PASS reserve module account")
+          print("PASS reserve allocation")
+          print("PASS fixed genesis supply")
+          PYRESERVE
+          "$B" genesis gentx development 1000000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H"
+          "$B" genesis collect-gentxs --home "$H"
+          "$B" genesis validate-genesis --home "$H"
+          "$B" start --home "$H" --minimum-gas-prices 0uhotx > "$RUNNER_TEMP/node.log" 2>&1 &
+          node_pid=$!
+          trap 'kill "$node_pid" 2>/dev/null || true; wait "$node_pid" 2>/dev/null || true; tail -n 40 "$RUNNER_TEMP/node.log"' EXIT
+          for i in $(seq 1 90); do
+            h=$(curl -fsS localhost:26657/status | jq -r '.result.sync_info.latest_block_height' || true)
+            if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= 2 )); then break; fi
+            sleep 1
+          done
+          A=$("$B" keys show recipient -a --keyring-backend test --home "$H")
+          T=$(jq -r .treasury "$RUNNER_TEMP/addresses.json")
+          K="$RUNNER_TEMP"
+          "$B" tx bank send "$T" "$A" 2000000uhotx --generate-only --chain-id hotx-dev-1 --home "$H" --keyring-backend test --gas 200000 > "$K/unsigned.json"
+          for signer in treasury1 treasury2; do
+            "$B" tx sign "$K/unsigned.json" --from "$signer" --multisig "$T" --chain-id hotx-dev-1 --home "$H" --keyring-backend test --output-document "$K/$signer.json"
+          done
+          if "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/one.json" 2>"$K/one.err"; then
+            "$B" tx broadcast "$K/one.json" --home "$H" -o json > "$K/one-result.json"
+            jq -e '.code != 0' "$K/one-result.json"
+          else
+            grep -Ei 'signature|threshold|signer' "$K/one.err"
+          fi
+          "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" "$K/treasury2.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/two.json"
+          "$B" tx broadcast "$K/two.json" --home "$H" -o json | jq -e '.code == 0'
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'; then
+              echo "PASS treasury two-signature transfer"
+              break
+            fi
+            sleep 1
+          done
+          "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'
+
+          "$B" tx bank send development "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --output json > "$RUNNER_TEMP/tx.json"
+          jq -e '.code == 0' "$RUNNER_TEMP/tx.json"
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="3000000")'; then
+              echo "PASS native HOTX transfer"
+              for sample in 1 2 3 4 5; do
+                "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+                sleep 3
+              done
+              R=$(jq -r .community_rewards "$RUNNER_TEMP/addresses.json")
+
+              reserve_balance() {
+                "$B" query bank balances "$R" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              BEFORE=$(reserve_balance)
+              sleep 15
+              AFTER=$(reserve_balance)
+
+              echo "Reserve before: $BEFORE"
+              echo "Reserve after: $AFTER"
+
+              test "$AFTER" -lt "$BEFORE"
+              echo "PASS automatic reserve-funded rewards"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS reward supply conservation"
+              D=$("$B" keys show development -a --keyring-backend test --home "$H")
+              V=$("$B" keys show development --bech val -a --keyring-backend test --home "$H")
+
+              "$B" query distribution rewards "$D" --home "$H" -o json |
+                tee "$RUNNER_TEMP/rewards.json"
+
+              jq -e --arg validator "$V" 'any(.rewards[] | select(.validator_address == $validator) | .reward[]; if type == "string" then test("^[0-9]+(\\.[0-9]+)?uhotx$") and (sub("uhotx$"; "") | tonumber > 0) else .denom == "uhotx" and (.amount | tonumber > 0) end)' "$RUNNER_TEMP/rewards.json"
+
+              echo "PASS validator reward accumulation"
+
+              wallet_balance() {
+                "$B" query bank balances "$D" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              WB=$(wallet_balance)
+
+              "$B" tx distribution withdraw-rewards "$V" --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --gas 300000 --fees 0uhotx --yes -o json > "$RUNNER_TEMP/withdraw.json"
+
+              jq -e '.code == 0' "$RUNNER_TEMP/withdraw.json"
+
+              for attempt in $(seq 1 30); do
+                WA=$(wallet_balance)
+                if [ "$WA" -gt "$WB" ]; then
+                  break
+                fi
+                sleep 1
+              done
+
+              test "$WA" -gt "$WB"
+              echo "PASS validator reward withdrawal"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS post-withdrawal supply conservation"
+              # Exercise governance on the very same reserve-enabled binary.
+              "$B" tx gov submit-legacy-proposal --type text --title "HOTX integrated regression" --description "Private CI only" --deposit 1000000uhotx --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              for i in $(seq 1 30); do
+                if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'
+              "$B" tx gov vote 1 yes --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              for i in $(seq 1 120); do
+                if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'
+              "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+              echo "PASS integrated governance and supply conservation"
+              echo "PASS observed supply stability"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Private four-validator consensus regression
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          N="$RUNNER_TEMP/hotx-quorum"
+          "$B" testnet init-files --v 4 --output-dir "$N" --chain-id hotx-quorum-ci --keyring-backend test > "$RUNNER_TEMP/quorum-init.log" 2>&1
+          # Use isolated loopback ports and the same genesis for all nodes.
+          python3 - "$N" "$B" <<'PY'
+          import pathlib,sys,subprocess,re
+          root=pathlib.Path(sys.argv[1]); binary=sys.argv[2]
+          homes=sorted(root.glob("node*/simd"))
+          assert len(homes)==4, homes
+          ids=[subprocess.check_output([binary,"comet","show-node-id","--home",str(h)],text=True).strip() for h in homes]
+          for i,h in enumerate(homes):
+              p=h/"config/config.toml"; s=p.read_text()
+              peers=",".join(f"{ids[j]}@127.0.0.1:{27656+j*10}" for j in range(4) if j!=i)
+              s=re.sub(r'(?m)^persistent_peers = .*$',f'persistent_peers = "{peers}"',s)
+              s=re.sub(r'(?m)^addr_book_strict = .*$', 'addr_book_strict = false',s)
+              s=re.sub(r'(?m)^allow_duplicate_ip = .*$', 'allow_duplicate_ip = true',s)
+              s=re.sub(r'(?m)^external_address = .*$', 'external_address = ""',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26656"',f'laddr = "tcp://127.0.0.1:{27656+i*10}"',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26657"',f'laddr = "tcp://127.0.0.1:{27657+i*10}"',s)
+              s=re.sub(r'(?m)^proxy_app = .*$',f'proxy_app = "tcp://127.0.0.1:{27658+i*10}"',s)
+              p.write_text(s)
+              p=h/"config/app.toml"; s=p.read_text()
+              s=re.sub(r'(?m)^address = "[^"]*:9090"',f'address = "127.0.0.1:{29090+i*10}"',s)
+              s=re.sub(r'(?m)^address = "[^"]*:9091"',f'address = "127.0.0.1:{29091+i*10}"',s)
+              p.write_text(s)
+          PY
+          pids=()
+          cleanup() {
+            for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+            for i in 0 1 2 3; do tail -n 15 "$RUNNER_TEMP/quorum-$i.log" || true; done
+          }
+          trap cleanup EXIT
+          for i in 0 1 2 3; do
+            "$B" start --home "$N/node$i/simd" --minimum-gas-prices 0stake > "$RUNNER_TEMP/quorum-$i.log" 2>&1 &
+            pids+=("$!")
+          done
+          height() { curl -fsS "http://127.0.0.1:$((27657+$1*10))/status" | jq -er '.result.sync_info.latest_block_height'; }
+          wait_height() {
+            for attempt in $(seq 1 90); do
+              h=$(height "$1" 2>/dev/null || echo 0)
+              if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= $2 )); then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          for i in 0 1 2 3; do wait_height "$i" 4; done
+          hash=""
+          for i in 0 1 2 3; do
+            v=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=3" | jq -er '.result.block_id.hash')
+            test -n "$v"
+            if [ -z "$hash" ]; then hash="$v"; else test "$hash" = "$v"; fi
+          done
+          echo "PASS four validators agree on block 3"
+          # Compare bank supply at the same committed height on every validator.
+          supply=""
+          for i in 0 1 2 3; do
+            observed=$("$B" query bank total --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height 3 -o json | jq -cer '.supply | select(length > 0) | sort_by(.denom)')
+            if [ -z "$supply" ]; then supply="$observed"; else test "$supply" = "$observed"; fi
+          done
+          echo "PASS four validators agree on bank supply at height 3"
+          kill "${pids[3]}"
+          wait "${pids[3]}" || true
+          before=$(height 0)
+          wait_height 0 "$((before+3))"
+          echo "PASS consensus with one validator offline"
+          kill "${pids[2]}"
+          wait "${pids[2]}" || true
+          sleep 8
+          before=$(height 0)
+          sleep 15
+          test "$(height 0)" = "$before"
+          echo "PASS quorum loss halts consensus"
+          "$B" start --home "$N/node2/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-2.log" 2>&1 &
+          pids[2]=$!
+          wait_height 0 "$((before+3))"
+          wait_height 2 "$((before+3))"
+          echo "PASS consensus recovers after validator restart"
+          recovered=$((before+3))
+          wait_height 1 "$recovered"
+          reference=""
+          for i in 0 1 2; do
+            state=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+            if [ -z "$reference" ]; then reference="$state"; else test "$reference" = "$state"; fi
+          done
+          echo "PASS recovered validators agree on block and application hash"
+          "$B" start --home "$N/node3/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-3.log" 2>&1 &
+          pids[3]=$!
+          wait_height 3 "$recovered"
+          state=$(curl -fsS "http://127.0.0.1:27687/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+          test "$reference" = "$state"
+          echo "PASS fourth validator catches up to recovered application state"
+      - name: Package only after runtime regression passes
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hotx-release"
+          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
+          cd "$RUNNER_TEMP/hotx-release"
+          sha256sum simd > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-linux-${{ matrix.arch }}-integrated-tested
+          path: ${{ runner.temp }}/hotx-release/
+          if-no-files-found: error
+ -count=1 -v | tee "$RUNNER_TEMP/hotx-reserve-test.log"
+          grep -F -- '--- PASS: TestHOTXReserveFunding ' "$RUNNER_TEMP/hotx-reserve-test.log"
+          grep -F -- '--- PASS: TestHOTXRepeatedReserveExhaustion ' "$RUNNER_TEMP/hotx-reserve-test.log"
+          cd simapp
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/simd" ./simd
+          test "$(go env GOARCH)" = '${{ matrix.arch }}'
+          "$RUNNER_TEMP/simd" version
+          sha256sum "$RUNNER_TEMP/simd"
+      - name: Initialize native HOTX denomination
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          H="$RUNNER_TEMP/hotx"
+          "$B" init hotx --chain-id hotx-dev-1 --home "$H"
+          G="$H/config/genesis.json"
+          jq '.app_state.staking.params.bond_denom="uhotx" | .app_state.mint.params.mint_denom="uhotx" | .app_state.mint.params.inflation_min="0.000000000000000000" | .app_state.mint.params.inflation_max="0.000000000000000000" | .app_state.mint.minter.inflation="0.000000000000000000" | .app_state.crisis.constant_fee.denom="uhotx"' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          jq '.app_state.gov.params.min_deposit=[{"denom":"uhotx","amount":"1000000"}] | .app_state.gov.params.voting_period="60s" | .app_state.gov.params.expedited_voting_period="15s" | .app_state.gov.params.expedited_min_deposit=[{"denom":"uhotx","amount":"5000000"}]' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          "$B" keys add validator --keyring-backend test --home "$H" >/dev/null 2>&1
+          "$B" keys add recipient --keyring-backend test --home "$H" >/dev/null 2>&1
+          P="$GITHUB_WORKSPACE/hotx-policy/economics"
+          python3 - "$P/genesis-policy.json" <<'PY' > "$RUNNER_TEMP/allocations.tsv"
+          import json,sys
+          for k,v in json.load(open(sys.argv[1]))["allocations"].items():
+              print(k,v,sep="\t")
+          PY
+          echo '{}' > "$RUNNER_TEMP/addresses.json"
+          cat > "$RUNNER_TEMP/reserve-address.go" <<'GO'
+          package main
+          import (
+              "fmt"
+              authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+          )
+          func main() {
+              fmt.Println(authtypes.NewModuleAddress("hotx_reserve").String())
+          }
+          GO
+          while read -r name amount; do
+            if [ "$name" = community_rewards ]; then
+              addr=$(cd "$GITHUB_WORKSPACE/sdk" && go run "$RUNNER_TEMP/reserve-address.go")
+              echo "Derived reserve address: $addr"
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H" --module-name hotx_reserve
+              jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+              mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+              continue
+            elif [ "$name" = treasury ]; then
+              for signer in treasury1 treasury2 treasury3; do
+                "$B" keys add "$signer" --keyring-backend test --home "$H" >/dev/null 2>&1
+              done
+              "$B" keys add treasury --multisig treasury1,treasury2,treasury3 --multisig-threshold 2 --keyring-backend test --home "$H" >/dev/null 2>&1
+            else
+              "$B" keys add "$name" --keyring-backend test --home "$H" >/dev/null 2>&1
+            fi
+            addr=$("$B" keys show "$name" -a --keyring-backend test --home "$H")
+            if [ "$name" = founders ]; then
+              now=$(date +%s)
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --vesting-amount "${amount}uhotx" --vesting-end-time "$((now+126230400))" --home "$H"
+            else
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H"
+            fi
+            jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+            mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+          done < "$RUNNER_TEMP/allocations.tsv"
+          python3 "$P/check_genesis.py" "$G" "$RUNNER_TEMP/addresses.json"
+          founder=$(jq -r .founders "$RUNNER_TEMP/addresses.json")
+          python3 - "$G" "$founder" <<'PY'
+          import json,sys,datetime,calendar
+          p,a=sys.argv[1:]
+          g=json.load(open(p))
+          t=datetime.datetime.fromisoformat(g["genesis_time"].replace("Z","+00:00"))
+          start=int(t.timestamp())
+          def month(n):
+              y,m=divmod(t.year*12+t.month-1+n,12)
+              return int(t.replace(year=y,month=m+1,day=min(t.day,calendar.monthrange(y,m+1)[1])).timestamp())
+          periods=[]
+          prev=start
+          for n in range(12,49):
+              end=month(n)
+              periods.append({"length":str(end-prev),"amount":[{"denom":"uhotx","amount":str(3750000000000 if n==12 else 312500000000)}]})
+              prev=end
+          assert sum(int(x["amount"][0]["amount"]) for x in periods)==15000000000000
+          for i,x in enumerate(g["app_state"]["auth"]["accounts"]):
+              if x.get("base_vesting_account",{}).get("base_account",{}).get("address")==a:
+                  b=x["base_vesting_account"]
+                  b["end_time"]=str(prev)
+                  g["app_state"]["auth"]["accounts"][i]={"@type":"/cosmos.vesting.v1beta1.PeriodicVestingAccount","base_vesting_account":b,"start_time":str(start),"vesting_periods":periods}
+                  break
+          else:
+              raise RuntimeError("Founder account missing")
+          with open(p,"w") as f: json.dump(g,f)
+          PY
+          python3 - "$G" "$RUNNER_TEMP/addresses.json" <<'PYRESERVE'
+          import json, sys
+          from pathlib import Path
+
+          p = Path(sys.argv[1])
+          g = json.loads(p.read_text())
+          addresses = json.loads(Path(sys.argv[2]).read_text())
+          addr = addresses["community_rewards"]
+          state = g["app_state"]
+          accounts = state["auth"]["accounts"]
+
+          matches = []
+          for i, a in enumerate(accounts):
+              base = a.get("base_account", a)
+              if base.get("address") == addr:
+                  matches.append((i, a, base))
+
+          assert len(matches) == 1, "Reserve account missing or duplicated"
+          i, a, base = matches[0]
+
+          assert a["@type"] in (
+              "/cosmos.auth.v1beta1.BaseAccount",
+              "/cosmos.auth.v1beta1.ModuleAccount"
+          )
+          assert base.get("pub_key") is None
+
+          accounts[i] = {
+              "@type": "/cosmos.auth.v1beta1.ModuleAccount",
+              "base_account": base,
+              "name": "hotx_reserve",
+              "permissions": []
+          }
+
+          bank = state["bank"]
+          balances = [
+              c for b in bank["balances"]
+              if b["address"] == addr
+              for c in b["coins"]
+          ]
+
+          assert balances == [
+              {"denom": "uhotx", "amount": "30000000000000"}
+          ]
+
+          assert bank["supply"] == [
+              {"denom": "uhotx", "amount": "100000000000000"}
+          ]
+
+          p.write_text(json.dumps(g))
+          print("PASS reserve module account")
+          print("PASS reserve allocation")
+          print("PASS fixed genesis supply")
+          PYRESERVE
+          "$B" genesis gentx development 1000000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H"
+          "$B" genesis collect-gentxs --home "$H"
+          "$B" genesis validate-genesis --home "$H"
+          "$B" start --home "$H" --minimum-gas-prices 0uhotx > "$RUNNER_TEMP/node.log" 2>&1 &
+          node_pid=$!
+          trap 'kill "$node_pid" 2>/dev/null || true; wait "$node_pid" 2>/dev/null || true; tail -n 40 "$RUNNER_TEMP/node.log"' EXIT
+          for i in $(seq 1 90); do
+            h=$(curl -fsS localhost:26657/status | jq -r '.result.sync_info.latest_block_height' || true)
+            if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= 2 )); then break; fi
+            sleep 1
+          done
+          A=$("$B" keys show recipient -a --keyring-backend test --home "$H")
+          T=$(jq -r .treasury "$RUNNER_TEMP/addresses.json")
+          K="$RUNNER_TEMP"
+          "$B" tx bank send "$T" "$A" 2000000uhotx --generate-only --chain-id hotx-dev-1 --home "$H" --keyring-backend test --gas 200000 > "$K/unsigned.json"
+          for signer in treasury1 treasury2; do
+            "$B" tx sign "$K/unsigned.json" --from "$signer" --multisig "$T" --chain-id hotx-dev-1 --home "$H" --keyring-backend test --output-document "$K/$signer.json"
+          done
+          if "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/one.json" 2>"$K/one.err"; then
+            "$B" tx broadcast "$K/one.json" --home "$H" -o json > "$K/one-result.json"
+            jq -e '.code != 0' "$K/one-result.json"
+          else
+            grep -Ei 'signature|threshold|signer' "$K/one.err"
+          fi
+          "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" "$K/treasury2.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/two.json"
+          "$B" tx broadcast "$K/two.json" --home "$H" -o json | jq -e '.code == 0'
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'; then
+              echo "PASS treasury two-signature transfer"
+              break
+            fi
+            sleep 1
+          done
+          "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'
+
+          "$B" tx bank send development "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --output json > "$RUNNER_TEMP/tx.json"
+          jq -e '.code == 0' "$RUNNER_TEMP/tx.json"
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="3000000")'; then
+              echo "PASS native HOTX transfer"
+              for sample in 1 2 3 4 5; do
+                "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+                sleep 3
+              done
+              R=$(jq -r .community_rewards "$RUNNER_TEMP/addresses.json")
+
+              reserve_balance() {
+                "$B" query bank balances "$R" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              BEFORE=$(reserve_balance)
+              sleep 15
+              AFTER=$(reserve_balance)
+
+              echo "Reserve before: $BEFORE"
+              echo "Reserve after: $AFTER"
+
+              test "$AFTER" -lt "$BEFORE"
+              echo "PASS automatic reserve-funded rewards"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS reward supply conservation"
+              D=$("$B" keys show development -a --keyring-backend test --home "$H")
+              V=$("$B" keys show development --bech val -a --keyring-backend test --home "$H")
+
+              "$B" query distribution rewards "$D" --home "$H" -o json |
+                tee "$RUNNER_TEMP/rewards.json"
+
+              jq -e --arg validator "$V" 'any(.rewards[] | select(.validator_address == $validator) | .reward[]; if type == "string" then test("^[0-9]+(\\.[0-9]+)?uhotx$") and (sub("uhotx$"; "") | tonumber > 0) else .denom == "uhotx" and (.amount | tonumber > 0) end)' "$RUNNER_TEMP/rewards.json"
+
+              echo "PASS validator reward accumulation"
+
+              wallet_balance() {
+                "$B" query bank balances "$D" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              WB=$(wallet_balance)
+
+              "$B" tx distribution withdraw-rewards "$V" --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --gas 300000 --fees 0uhotx --yes -o json > "$RUNNER_TEMP/withdraw.json"
+
+              jq -e '.code == 0' "$RUNNER_TEMP/withdraw.json"
+
+              for attempt in $(seq 1 30); do
+                WA=$(wallet_balance)
+                if [ "$WA" -gt "$WB" ]; then
+                  break
+                fi
+                sleep 1
+              done
+
+              test "$WA" -gt "$WB"
+              echo "PASS validator reward withdrawal"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS post-withdrawal supply conservation"
+              # Exercise governance on the very same reserve-enabled binary.
+              "$B" tx gov submit-legacy-proposal --type text --title "HOTX integrated regression" --description "Private CI only" --deposit 1000000uhotx --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              for i in $(seq 1 30); do
+                if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'
+              "$B" tx gov vote 1 yes --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              for i in $(seq 1 120); do
+                if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'
+              "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+              echo "PASS integrated governance and supply conservation"
+              echo "PASS observed supply stability"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Private four-validator consensus regression
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          N="$RUNNER_TEMP/hotx-quorum"
+          "$B" testnet init-files --v 4 --output-dir "$N" --chain-id hotx-quorum-ci --keyring-backend test > "$RUNNER_TEMP/quorum-init.log" 2>&1
+          # Use isolated loopback ports and the same genesis for all nodes.
+          python3 - "$N" "$B" <<'PY'
+          import pathlib,sys,subprocess,re
+          root=pathlib.Path(sys.argv[1]); binary=sys.argv[2]
+          homes=sorted(root.glob("node*/simd"))
+          assert len(homes)==4, homes
+          ids=[subprocess.check_output([binary,"comet","show-node-id","--home",str(h)],text=True).strip() for h in homes]
+          for i,h in enumerate(homes):
+              p=h/"config/config.toml"; s=p.read_text()
+              peers=",".join(f"{ids[j]}@127.0.0.1:{27656+j*10}" for j in range(4) if j!=i)
+              s=re.sub(r'(?m)^persistent_peers = .*$',f'persistent_peers = "{peers}"',s)
+              s=re.sub(r'(?m)^addr_book_strict = .*$', 'addr_book_strict = false',s)
+              s=re.sub(r'(?m)^allow_duplicate_ip = .*$', 'allow_duplicate_ip = true',s)
+              s=re.sub(r'(?m)^external_address = .*$', 'external_address = ""',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26656"',f'laddr = "tcp://127.0.0.1:{27656+i*10}"',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26657"',f'laddr = "tcp://127.0.0.1:{27657+i*10}"',s)
+              s=re.sub(r'(?m)^proxy_app = .*$',f'proxy_app = "tcp://127.0.0.1:{27658+i*10}"',s)
+              p.write_text(s)
+              p=h/"config/app.toml"; s=p.read_text()
+              s=re.sub(r'(?m)^address = "[^"]*:9090"',f'address = "127.0.0.1:{29090+i*10}"',s)
+              s=re.sub(r'(?m)^address = "[^"]*:9091"',f'address = "127.0.0.1:{29091+i*10}"',s)
+              p.write_text(s)
+          PY
+          pids=()
+          cleanup() {
+            for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+            for i in 0 1 2 3; do tail -n 15 "$RUNNER_TEMP/quorum-$i.log" || true; done
+          }
+          trap cleanup EXIT
+          for i in 0 1 2 3; do
+            "$B" start --home "$N/node$i/simd" --minimum-gas-prices 0stake > "$RUNNER_TEMP/quorum-$i.log" 2>&1 &
+            pids+=("$!")
+          done
+          height() { curl -fsS "http://127.0.0.1:$((27657+$1*10))/status" | jq -er '.result.sync_info.latest_block_height'; }
+          wait_height() {
+            for attempt in $(seq 1 90); do
+              h=$(height "$1" 2>/dev/null || echo 0)
+              if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= $2 )); then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          for i in 0 1 2 3; do wait_height "$i" 4; done
+          hash=""
+          for i in 0 1 2 3; do
+            v=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=3" | jq -er '.result.block_id.hash')
+            test -n "$v"
+            if [ -z "$hash" ]; then hash="$v"; else test "$hash" = "$v"; fi
+          done
+          echo "PASS four validators agree on block 3"
+          # Compare bank supply at the same committed height on every validator.
+          supply=""
+          for i in 0 1 2 3; do
+            observed=$("$B" query bank total --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height 3 -o json | jq -cer '.supply | select(length > 0) | sort_by(.denom)')
+            if [ -z "$supply" ]; then supply="$observed"; else test "$supply" = "$observed"; fi
+          done
+          echo "PASS four validators agree on bank supply at height 3"
+          kill "${pids[3]}"
+          wait "${pids[3]}" || true
+          before=$(height 0)
+          wait_height 0 "$((before+3))"
+          echo "PASS consensus with one validator offline"
+          kill "${pids[2]}"
+          wait "${pids[2]}" || true
+          sleep 8
+          before=$(height 0)
+          sleep 15
+          test "$(height 0)" = "$before"
+          echo "PASS quorum loss halts consensus"
+          "$B" start --home "$N/node2/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-2.log" 2>&1 &
+          pids[2]=$!
+          wait_height 0 "$((before+3))"
+          wait_height 2 "$((before+3))"
+          echo "PASS consensus recovers after validator restart"
+          recovered=$((before+3))
+          wait_height 1 "$recovered"
+          reference=""
+          for i in 0 1 2; do
+            state=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+            if [ -z "$reference" ]; then reference="$state"; else test "$reference" = "$state"; fi
+          done
+          echo "PASS recovered validators agree on block and application hash"
+          "$B" start --home "$N/node3/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-3.log" 2>&1 &
+          pids[3]=$!
+          wait_height 3 "$recovered"
+          state=$(curl -fsS "http://127.0.0.1:27687/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+          test "$reference" = "$state"
+          echo "PASS fourth validator catches up to recovered application state"
+      - name: Package only after runtime regression passes
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hotx-release"
+          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
+          cd "$RUNNER_TEMP/hotx-release"
+          sha256sum simd > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-linux-${{ matrix.arch }}-integrated-tested
+          path: ${{ runner.temp }}/hotx-release/
+          if-no-files-found: error
+ -count=1 -v -p 1 | tee "$RUNNER_TEMP/hotx-bank-tests.log"
+          grep -F -- '--- PASS: TestHOTXMintRejected (' "$RUNNER_TEMP/hotx-bank-tests.log"
+          CGO_ENABLED=0 go test ./x/mint/keeper ./x/mint -run '^TestHOTX(ReserveFunding|RepeatedReserveExhaustion)          cd simapp
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/simd" ./simd
+          test "$(go env GOARCH)" = '${{ matrix.arch }}'
+          "$RUNNER_TEMP/simd" version
+          sha256sum "$RUNNER_TEMP/simd"
+      - name: Initialize native HOTX denomination
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          H="$RUNNER_TEMP/hotx"
+          "$B" init hotx --chain-id hotx-dev-1 --home "$H"
+          G="$H/config/genesis.json"
+          jq '.app_state.staking.params.bond_denom="uhotx" | .app_state.mint.params.mint_denom="uhotx" | .app_state.mint.params.inflation_min="0.000000000000000000" | .app_state.mint.params.inflation_max="0.000000000000000000" | .app_state.mint.minter.inflation="0.000000000000000000" | .app_state.crisis.constant_fee.denom="uhotx"' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          jq '.app_state.gov.params.min_deposit=[{"denom":"uhotx","amount":"1000000"}] | .app_state.gov.params.voting_period="60s" | .app_state.gov.params.expedited_voting_period="15s" | .app_state.gov.params.expedited_min_deposit=[{"denom":"uhotx","amount":"5000000"}]' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          "$B" keys add validator --keyring-backend test --home "$H" >/dev/null 2>&1
+          "$B" keys add recipient --keyring-backend test --home "$H" >/dev/null 2>&1
+          P="$GITHUB_WORKSPACE/hotx-policy/economics"
+          python3 - "$P/genesis-policy.json" <<'PY' > "$RUNNER_TEMP/allocations.tsv"
+          import json,sys
+          for k,v in json.load(open(sys.argv[1]))["allocations"].items():
+              print(k,v,sep="\t")
+          PY
+          echo '{}' > "$RUNNER_TEMP/addresses.json"
+          cat > "$RUNNER_TEMP/reserve-address.go" <<'GO'
+          package main
+          import (
+              "fmt"
+              authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+          )
+          func main() {
+              fmt.Println(authtypes.NewModuleAddress("hotx_reserve").String())
+          }
+          GO
+          while read -r name amount; do
+            if [ "$name" = community_rewards ]; then
+              addr=$(cd "$GITHUB_WORKSPACE/sdk" && go run "$RUNNER_TEMP/reserve-address.go")
+              echo "Derived reserve address: $addr"
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H" --module-name hotx_reserve
+              jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+              mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+              continue
+            elif [ "$name" = treasury ]; then
+              for signer in treasury1 treasury2 treasury3; do
+                "$B" keys add "$signer" --keyring-backend test --home "$H" >/dev/null 2>&1
+              done
+              "$B" keys add treasury --multisig treasury1,treasury2,treasury3 --multisig-threshold 2 --keyring-backend test --home "$H" >/dev/null 2>&1
+            else
+              "$B" keys add "$name" --keyring-backend test --home "$H" >/dev/null 2>&1
+            fi
+            addr=$("$B" keys show "$name" -a --keyring-backend test --home "$H")
+            if [ "$name" = founders ]; then
+              now=$(date +%s)
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --vesting-amount "${amount}uhotx" --vesting-end-time "$((now+126230400))" --home "$H"
+            else
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H"
+            fi
+            jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+            mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+          done < "$RUNNER_TEMP/allocations.tsv"
+          python3 "$P/check_genesis.py" "$G" "$RUNNER_TEMP/addresses.json"
+          founder=$(jq -r .founders "$RUNNER_TEMP/addresses.json")
+          python3 - "$G" "$founder" <<'PY'
+          import json,sys,datetime,calendar
+          p,a=sys.argv[1:]
+          g=json.load(open(p))
+          t=datetime.datetime.fromisoformat(g["genesis_time"].replace("Z","+00:00"))
+          start=int(t.timestamp())
+          def month(n):
+              y,m=divmod(t.year*12+t.month-1+n,12)
+              return int(t.replace(year=y,month=m+1,day=min(t.day,calendar.monthrange(y,m+1)[1])).timestamp())
+          periods=[]
+          prev=start
+          for n in range(12,49):
+              end=month(n)
+              periods.append({"length":str(end-prev),"amount":[{"denom":"uhotx","amount":str(3750000000000 if n==12 else 312500000000)}]})
+              prev=end
+          assert sum(int(x["amount"][0]["amount"]) for x in periods)==15000000000000
+          for i,x in enumerate(g["app_state"]["auth"]["accounts"]):
+              if x.get("base_vesting_account",{}).get("base_account",{}).get("address")==a:
+                  b=x["base_vesting_account"]
+                  b["end_time"]=str(prev)
+                  g["app_state"]["auth"]["accounts"][i]={"@type":"/cosmos.vesting.v1beta1.PeriodicVestingAccount","base_vesting_account":b,"start_time":str(start),"vesting_periods":periods}
+                  break
+          else:
+              raise RuntimeError("Founder account missing")
+          with open(p,"w") as f: json.dump(g,f)
+          PY
+          python3 - "$G" "$RUNNER_TEMP/addresses.json" <<'PYRESERVE'
+          import json, sys
+          from pathlib import Path
+
+          p = Path(sys.argv[1])
+          g = json.loads(p.read_text())
+          addresses = json.loads(Path(sys.argv[2]).read_text())
+          addr = addresses["community_rewards"]
+          state = g["app_state"]
+          accounts = state["auth"]["accounts"]
+
+          matches = []
+          for i, a in enumerate(accounts):
+              base = a.get("base_account", a)
+              if base.get("address") == addr:
+                  matches.append((i, a, base))
+
+          assert len(matches) == 1, "Reserve account missing or duplicated"
+          i, a, base = matches[0]
+
+          assert a["@type"] in (
+              "/cosmos.auth.v1beta1.BaseAccount",
+              "/cosmos.auth.v1beta1.ModuleAccount"
+          )
+          assert base.get("pub_key") is None
+
+          accounts[i] = {
+              "@type": "/cosmos.auth.v1beta1.ModuleAccount",
+              "base_account": base,
+              "name": "hotx_reserve",
+              "permissions": []
+          }
+
+          bank = state["bank"]
+          balances = [
+              c for b in bank["balances"]
+              if b["address"] == addr
+              for c in b["coins"]
+          ]
+
+          assert balances == [
+              {"denom": "uhotx", "amount": "30000000000000"}
+          ]
+
+          assert bank["supply"] == [
+              {"denom": "uhotx", "amount": "100000000000000"}
+          ]
+
+          p.write_text(json.dumps(g))
+          print("PASS reserve module account")
+          print("PASS reserve allocation")
+          print("PASS fixed genesis supply")
+          PYRESERVE
+          "$B" genesis gentx development 1000000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H"
+          "$B" genesis collect-gentxs --home "$H"
+          "$B" genesis validate-genesis --home "$H"
+          "$B" start --home "$H" --minimum-gas-prices 0uhotx > "$RUNNER_TEMP/node.log" 2>&1 &
+          node_pid=$!
+          trap 'kill "$node_pid" 2>/dev/null || true; wait "$node_pid" 2>/dev/null || true; tail -n 40 "$RUNNER_TEMP/node.log"' EXIT
+          for i in $(seq 1 90); do
+            h=$(curl -fsS localhost:26657/status | jq -r '.result.sync_info.latest_block_height' || true)
+            if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= 2 )); then break; fi
+            sleep 1
+          done
+          A=$("$B" keys show recipient -a --keyring-backend test --home "$H")
+          T=$(jq -r .treasury "$RUNNER_TEMP/addresses.json")
+          K="$RUNNER_TEMP"
+          "$B" tx bank send "$T" "$A" 2000000uhotx --generate-only --chain-id hotx-dev-1 --home "$H" --keyring-backend test --gas 200000 > "$K/unsigned.json"
+          for signer in treasury1 treasury2; do
+            "$B" tx sign "$K/unsigned.json" --from "$signer" --multisig "$T" --chain-id hotx-dev-1 --home "$H" --keyring-backend test --output-document "$K/$signer.json"
+          done
+          if "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/one.json" 2>"$K/one.err"; then
+            "$B" tx broadcast "$K/one.json" --home "$H" -o json > "$K/one-result.json"
+            jq -e '.code != 0' "$K/one-result.json"
+          else
+            grep -Ei 'signature|threshold|signer' "$K/one.err"
+          fi
+          "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" "$K/treasury2.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/two.json"
+          "$B" tx broadcast "$K/two.json" --home "$H" -o json | jq -e '.code == 0'
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'; then
+              echo "PASS treasury two-signature transfer"
+              break
+            fi
+            sleep 1
+          done
+          "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'
+
+          "$B" tx bank send development "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --output json > "$RUNNER_TEMP/tx.json"
+          jq -e '.code == 0' "$RUNNER_TEMP/tx.json"
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="3000000")'; then
+              echo "PASS native HOTX transfer"
+              for sample in 1 2 3 4 5; do
+                "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+                sleep 3
+              done
+              R=$(jq -r .community_rewards "$RUNNER_TEMP/addresses.json")
+
+              reserve_balance() {
+                "$B" query bank balances "$R" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              BEFORE=$(reserve_balance)
+              sleep 15
+              AFTER=$(reserve_balance)
+
+              echo "Reserve before: $BEFORE"
+              echo "Reserve after: $AFTER"
+
+              test "$AFTER" -lt "$BEFORE"
+              echo "PASS automatic reserve-funded rewards"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS reward supply conservation"
+              D=$("$B" keys show development -a --keyring-backend test --home "$H")
+              V=$("$B" keys show development --bech val -a --keyring-backend test --home "$H")
+
+              "$B" query distribution rewards "$D" --home "$H" -o json |
+                tee "$RUNNER_TEMP/rewards.json"
+
+              jq -e --arg validator "$V" 'any(.rewards[] | select(.validator_address == $validator) | .reward[]; if type == "string" then test("^[0-9]+(\\.[0-9]+)?uhotx$") and (sub("uhotx$"; "") | tonumber > 0) else .denom == "uhotx" and (.amount | tonumber > 0) end)' "$RUNNER_TEMP/rewards.json"
+
+              echo "PASS validator reward accumulation"
+
+              wallet_balance() {
+                "$B" query bank balances "$D" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              WB=$(wallet_balance)
+
+              "$B" tx distribution withdraw-rewards "$V" --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --gas 300000 --fees 0uhotx --yes -o json > "$RUNNER_TEMP/withdraw.json"
+
+              jq -e '.code == 0' "$RUNNER_TEMP/withdraw.json"
+
+              for attempt in $(seq 1 30); do
+                WA=$(wallet_balance)
+                if [ "$WA" -gt "$WB" ]; then
+                  break
+                fi
+                sleep 1
+              done
+
+              test "$WA" -gt "$WB"
+              echo "PASS validator reward withdrawal"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS post-withdrawal supply conservation"
+              # Exercise governance on the very same reserve-enabled binary.
+              "$B" tx gov submit-legacy-proposal --type text --title "HOTX integrated regression" --description "Private CI only" --deposit 1000000uhotx --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              for i in $(seq 1 30); do
+                if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'
+              "$B" tx gov vote 1 yes --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              for i in $(seq 1 120); do
+                if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'
+              "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+              echo "PASS integrated governance and supply conservation"
+              echo "PASS observed supply stability"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Private four-validator consensus regression
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          N="$RUNNER_TEMP/hotx-quorum"
+          "$B" testnet init-files --v 4 --output-dir "$N" --chain-id hotx-quorum-ci --keyring-backend test > "$RUNNER_TEMP/quorum-init.log" 2>&1
+          # Use isolated loopback ports and the same genesis for all nodes.
+          python3 - "$N" "$B" <<'PY'
+          import pathlib,sys,subprocess,re
+          root=pathlib.Path(sys.argv[1]); binary=sys.argv[2]
+          homes=sorted(root.glob("node*/simd"))
+          assert len(homes)==4, homes
+          ids=[subprocess.check_output([binary,"comet","show-node-id","--home",str(h)],text=True).strip() for h in homes]
+          for i,h in enumerate(homes):
+              p=h/"config/config.toml"; s=p.read_text()
+              peers=",".join(f"{ids[j]}@127.0.0.1:{27656+j*10}" for j in range(4) if j!=i)
+              s=re.sub(r'(?m)^persistent_peers = .*$',f'persistent_peers = "{peers}"',s)
+              s=re.sub(r'(?m)^addr_book_strict = .*$', 'addr_book_strict = false',s)
+              s=re.sub(r'(?m)^allow_duplicate_ip = .*$', 'allow_duplicate_ip = true',s)
+              s=re.sub(r'(?m)^external_address = .*$', 'external_address = ""',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26656"',f'laddr = "tcp://127.0.0.1:{27656+i*10}"',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26657"',f'laddr = "tcp://127.0.0.1:{27657+i*10}"',s)
+              s=re.sub(r'(?m)^proxy_app = .*$',f'proxy_app = "tcp://127.0.0.1:{27658+i*10}"',s)
+              p.write_text(s)
+              p=h/"config/app.toml"; s=p.read_text()
+              s=re.sub(r'(?m)^address = "[^"]*:9090"',f'address = "127.0.0.1:{29090+i*10}"',s)
+              s=re.sub(r'(?m)^address = "[^"]*:9091"',f'address = "127.0.0.1:{29091+i*10}"',s)
+              p.write_text(s)
+          PY
+          pids=()
+          cleanup() {
+            for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+            for i in 0 1 2 3; do tail -n 15 "$RUNNER_TEMP/quorum-$i.log" || true; done
+          }
+          trap cleanup EXIT
+          for i in 0 1 2 3; do
+            "$B" start --home "$N/node$i/simd" --minimum-gas-prices 0stake > "$RUNNER_TEMP/quorum-$i.log" 2>&1 &
+            pids+=("$!")
+          done
+          height() { curl -fsS "http://127.0.0.1:$((27657+$1*10))/status" | jq -er '.result.sync_info.latest_block_height'; }
+          wait_height() {
+            for attempt in $(seq 1 90); do
+              h=$(height "$1" 2>/dev/null || echo 0)
+              if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= $2 )); then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          for i in 0 1 2 3; do wait_height "$i" 4; done
+          hash=""
+          for i in 0 1 2 3; do
+            v=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=3" | jq -er '.result.block_id.hash')
+            test -n "$v"
+            if [ -z "$hash" ]; then hash="$v"; else test "$hash" = "$v"; fi
+          done
+          echo "PASS four validators agree on block 3"
+          # Compare bank supply at the same committed height on every validator.
+          supply=""
+          for i in 0 1 2 3; do
+            observed=$("$B" query bank total --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height 3 -o json | jq -cer '.supply | select(length > 0) | sort_by(.denom)')
+            if [ -z "$supply" ]; then supply="$observed"; else test "$supply" = "$observed"; fi
+          done
+          echo "PASS four validators agree on bank supply at height 3"
+          kill "${pids[3]}"
+          wait "${pids[3]}" || true
+          before=$(height 0)
+          wait_height 0 "$((before+3))"
+          echo "PASS consensus with one validator offline"
+          kill "${pids[2]}"
+          wait "${pids[2]}" || true
+          sleep 8
+          before=$(height 0)
+          sleep 15
+          test "$(height 0)" = "$before"
+          echo "PASS quorum loss halts consensus"
+          "$B" start --home "$N/node2/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-2.log" 2>&1 &
+          pids[2]=$!
+          wait_height 0 "$((before+3))"
+          wait_height 2 "$((before+3))"
+          echo "PASS consensus recovers after validator restart"
+          recovered=$((before+3))
+          wait_height 1 "$recovered"
+          reference=""
+          for i in 0 1 2; do
+            state=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+            if [ -z "$reference" ]; then reference="$state"; else test "$reference" = "$state"; fi
+          done
+          echo "PASS recovered validators agree on block and application hash"
+          "$B" start --home "$N/node3/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-3.log" 2>&1 &
+          pids[3]=$!
+          wait_height 3 "$recovered"
+          state=$(curl -fsS "http://127.0.0.1:27687/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+          test "$reference" = "$state"
+          echo "PASS fourth validator catches up to recovered application state"
+      - name: Package only after runtime regression passes
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hotx-release"
+          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
+          cd "$RUNNER_TEMP/hotx-release"
+          sha256sum simd > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-linux-${{ matrix.arch }}-integrated-tested
+          path: ${{ runner.temp }}/hotx-release/
+          if-no-files-found: error
+ -count=1 -v | tee "$RUNNER_TEMP/hotx-mint-test.log"
+          grep -F -- '--- PASS: TestHOTXMintRejected ' "$RUNNER_TEMP/hotx-mint-test.log"
+          CGO_ENABLED=0 go test ./x/mint/keeper -run '^TestHOTX(ReserveFunding|RepeatedReserveExhaustion)
+          cd simapp
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/simd" ./simd
+          test "$(go env GOARCH)" = '${{ matrix.arch }}'
+          "$RUNNER_TEMP/simd" version
+          sha256sum "$RUNNER_TEMP/simd"
+      - name: Initialize native HOTX denomination
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          H="$RUNNER_TEMP/hotx"
+          "$B" init hotx --chain-id hotx-dev-1 --home "$H"
+          G="$H/config/genesis.json"
+          jq '.app_state.staking.params.bond_denom="uhotx" | .app_state.mint.params.mint_denom="uhotx" | .app_state.mint.params.inflation_min="0.000000000000000000" | .app_state.mint.params.inflation_max="0.000000000000000000" | .app_state.mint.minter.inflation="0.000000000000000000" | .app_state.crisis.constant_fee.denom="uhotx"' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          jq '.app_state.gov.params.min_deposit=[{"denom":"uhotx","amount":"1000000"}] | .app_state.gov.params.voting_period="60s" | .app_state.gov.params.expedited_voting_period="15s" | .app_state.gov.params.expedited_min_deposit=[{"denom":"uhotx","amount":"5000000"}]' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          "$B" keys add validator --keyring-backend test --home "$H" >/dev/null 2>&1
+          "$B" keys add recipient --keyring-backend test --home "$H" >/dev/null 2>&1
+          P="$GITHUB_WORKSPACE/hotx-policy/economics"
+          python3 - "$P/genesis-policy.json" <<'PY' > "$RUNNER_TEMP/allocations.tsv"
+          import json,sys
+          for k,v in json.load(open(sys.argv[1]))["allocations"].items():
+              print(k,v,sep="\t")
+          PY
+          echo '{}' > "$RUNNER_TEMP/addresses.json"
+          cat > "$RUNNER_TEMP/reserve-address.go" <<'GO'
+          package main
+          import (
+              "fmt"
+              authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+          )
+          func main() {
+              fmt.Println(authtypes.NewModuleAddress("hotx_reserve").String())
+          }
+          GO
+          while read -r name amount; do
+            if [ "$name" = community_rewards ]; then
+              addr=$(cd "$GITHUB_WORKSPACE/sdk" && go run "$RUNNER_TEMP/reserve-address.go")
+              echo "Derived reserve address: $addr"
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H" --module-name hotx_reserve
+              jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+              mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+              continue
+            elif [ "$name" = treasury ]; then
+              for signer in treasury1 treasury2 treasury3; do
+                "$B" keys add "$signer" --keyring-backend test --home "$H" >/dev/null 2>&1
+              done
+              "$B" keys add treasury --multisig treasury1,treasury2,treasury3 --multisig-threshold 2 --keyring-backend test --home "$H" >/dev/null 2>&1
+            else
+              "$B" keys add "$name" --keyring-backend test --home "$H" >/dev/null 2>&1
+            fi
+            addr=$("$B" keys show "$name" -a --keyring-backend test --home "$H")
+            if [ "$name" = founders ]; then
+              now=$(date +%s)
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --vesting-amount "${amount}uhotx" --vesting-end-time "$((now+126230400))" --home "$H"
+            else
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H"
+            fi
+            jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+            mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+          done < "$RUNNER_TEMP/allocations.tsv"
+          python3 "$P/check_genesis.py" "$G" "$RUNNER_TEMP/addresses.json"
+          founder=$(jq -r .founders "$RUNNER_TEMP/addresses.json")
+          python3 - "$G" "$founder" <<'PY'
+          import json,sys,datetime,calendar
+          p,a=sys.argv[1:]
+          g=json.load(open(p))
+          t=datetime.datetime.fromisoformat(g["genesis_time"].replace("Z","+00:00"))
+          start=int(t.timestamp())
+          def month(n):
+              y,m=divmod(t.year*12+t.month-1+n,12)
+              return int(t.replace(year=y,month=m+1,day=min(t.day,calendar.monthrange(y,m+1)[1])).timestamp())
+          periods=[]
+          prev=start
+          for n in range(12,49):
+              end=month(n)
+              periods.append({"length":str(end-prev),"amount":[{"denom":"uhotx","amount":str(3750000000000 if n==12 else 312500000000)}]})
+              prev=end
+          assert sum(int(x["amount"][0]["amount"]) for x in periods)==15000000000000
+          for i,x in enumerate(g["app_state"]["auth"]["accounts"]):
+              if x.get("base_vesting_account",{}).get("base_account",{}).get("address")==a:
+                  b=x["base_vesting_account"]
+                  b["end_time"]=str(prev)
+                  g["app_state"]["auth"]["accounts"][i]={"@type":"/cosmos.vesting.v1beta1.PeriodicVestingAccount","base_vesting_account":b,"start_time":str(start),"vesting_periods":periods}
+                  break
+          else:
+              raise RuntimeError("Founder account missing")
+          with open(p,"w") as f: json.dump(g,f)
+          PY
+          python3 - "$G" "$RUNNER_TEMP/addresses.json" <<'PYRESERVE'
+          import json, sys
+          from pathlib import Path
+
+          p = Path(sys.argv[1])
+          g = json.loads(p.read_text())
+          addresses = json.loads(Path(sys.argv[2]).read_text())
+          addr = addresses["community_rewards"]
+          state = g["app_state"]
+          accounts = state["auth"]["accounts"]
+
+          matches = []
+          for i, a in enumerate(accounts):
+              base = a.get("base_account", a)
+              if base.get("address") == addr:
+                  matches.append((i, a, base))
+
+          assert len(matches) == 1, "Reserve account missing or duplicated"
+          i, a, base = matches[0]
+
+          assert a["@type"] in (
+              "/cosmos.auth.v1beta1.BaseAccount",
+              "/cosmos.auth.v1beta1.ModuleAccount"
+          )
+          assert base.get("pub_key") is None
+
+          accounts[i] = {
+              "@type": "/cosmos.auth.v1beta1.ModuleAccount",
+              "base_account": base,
+              "name": "hotx_reserve",
+              "permissions": []
+          }
+
+          bank = state["bank"]
+          balances = [
+              c for b in bank["balances"]
+              if b["address"] == addr
+              for c in b["coins"]
+          ]
+
+          assert balances == [
+              {"denom": "uhotx", "amount": "30000000000000"}
+          ]
+
+          assert bank["supply"] == [
+              {"denom": "uhotx", "amount": "100000000000000"}
+          ]
+
+          p.write_text(json.dumps(g))
+          print("PASS reserve module account")
+          print("PASS reserve allocation")
+          print("PASS fixed genesis supply")
+          PYRESERVE
+          "$B" genesis gentx development 1000000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H"
+          "$B" genesis collect-gentxs --home "$H"
+          "$B" genesis validate-genesis --home "$H"
+          "$B" start --home "$H" --minimum-gas-prices 0uhotx > "$RUNNER_TEMP/node.log" 2>&1 &
+          node_pid=$!
+          trap 'kill "$node_pid" 2>/dev/null || true; wait "$node_pid" 2>/dev/null || true; tail -n 40 "$RUNNER_TEMP/node.log"' EXIT
+          for i in $(seq 1 90); do
+            h=$(curl -fsS localhost:26657/status | jq -r '.result.sync_info.latest_block_height' || true)
+            if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= 2 )); then break; fi
+            sleep 1
+          done
+          A=$("$B" keys show recipient -a --keyring-backend test --home "$H")
+          T=$(jq -r .treasury "$RUNNER_TEMP/addresses.json")
+          K="$RUNNER_TEMP"
+          "$B" tx bank send "$T" "$A" 2000000uhotx --generate-only --chain-id hotx-dev-1 --home "$H" --keyring-backend test --gas 200000 > "$K/unsigned.json"
+          for signer in treasury1 treasury2; do
+            "$B" tx sign "$K/unsigned.json" --from "$signer" --multisig "$T" --chain-id hotx-dev-1 --home "$H" --keyring-backend test --output-document "$K/$signer.json"
+          done
+          if "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/one.json" 2>"$K/one.err"; then
+            "$B" tx broadcast "$K/one.json" --home "$H" -o json > "$K/one-result.json"
+            jq -e '.code != 0' "$K/one-result.json"
+          else
+            grep -Ei 'signature|threshold|signer' "$K/one.err"
+          fi
+          "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" "$K/treasury2.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/two.json"
+          "$B" tx broadcast "$K/two.json" --home "$H" -o json | jq -e '.code == 0'
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'; then
+              echo "PASS treasury two-signature transfer"
+              break
+            fi
+            sleep 1
+          done
+          "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'
+
+          "$B" tx bank send development "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --output json > "$RUNNER_TEMP/tx.json"
+          jq -e '.code == 0' "$RUNNER_TEMP/tx.json"
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="3000000")'; then
+              echo "PASS native HOTX transfer"
+              for sample in 1 2 3 4 5; do
+                "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+                sleep 3
+              done
+              R=$(jq -r .community_rewards "$RUNNER_TEMP/addresses.json")
+
+              reserve_balance() {
+                "$B" query bank balances "$R" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              BEFORE=$(reserve_balance)
+              sleep 15
+              AFTER=$(reserve_balance)
+
+              echo "Reserve before: $BEFORE"
+              echo "Reserve after: $AFTER"
+
+              test "$AFTER" -lt "$BEFORE"
+              echo "PASS automatic reserve-funded rewards"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS reward supply conservation"
+              D=$("$B" keys show development -a --keyring-backend test --home "$H")
+              V=$("$B" keys show development --bech val -a --keyring-backend test --home "$H")
+
+              "$B" query distribution rewards "$D" --home "$H" -o json |
+                tee "$RUNNER_TEMP/rewards.json"
+
+              jq -e --arg validator "$V" 'any(.rewards[] | select(.validator_address == $validator) | .reward[]; if type == "string" then test("^[0-9]+(\\.[0-9]+)?uhotx$") and (sub("uhotx$"; "") | tonumber > 0) else .denom == "uhotx" and (.amount | tonumber > 0) end)' "$RUNNER_TEMP/rewards.json"
+
+              echo "PASS validator reward accumulation"
+
+              wallet_balance() {
+                "$B" query bank balances "$D" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              WB=$(wallet_balance)
+
+              "$B" tx distribution withdraw-rewards "$V" --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --gas 300000 --fees 0uhotx --yes -o json > "$RUNNER_TEMP/withdraw.json"
+
+              jq -e '.code == 0' "$RUNNER_TEMP/withdraw.json"
+
+              for attempt in $(seq 1 30); do
+                WA=$(wallet_balance)
+                if [ "$WA" -gt "$WB" ]; then
+                  break
+                fi
+                sleep 1
+              done
+
+              test "$WA" -gt "$WB"
+              echo "PASS validator reward withdrawal"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS post-withdrawal supply conservation"
+              # Exercise governance on the very same reserve-enabled binary.
+              "$B" tx gov submit-legacy-proposal --type text --title "HOTX integrated regression" --description "Private CI only" --deposit 1000000uhotx --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              for i in $(seq 1 30); do
+                if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'
+              "$B" tx gov vote 1 yes --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              for i in $(seq 1 120); do
+                if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'
+              "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+              echo "PASS integrated governance and supply conservation"
+              echo "PASS observed supply stability"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Private four-validator consensus regression
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          N="$RUNNER_TEMP/hotx-quorum"
+          "$B" testnet init-files --v 4 --output-dir "$N" --chain-id hotx-quorum-ci --keyring-backend test > "$RUNNER_TEMP/quorum-init.log" 2>&1
+          # Use isolated loopback ports and the same genesis for all nodes.
+          python3 - "$N" "$B" <<'PY'
+          import pathlib,sys,subprocess,re
+          root=pathlib.Path(sys.argv[1]); binary=sys.argv[2]
+          homes=sorted(root.glob("node*/simd"))
+          assert len(homes)==4, homes
+          ids=[subprocess.check_output([binary,"comet","show-node-id","--home",str(h)],text=True).strip() for h in homes]
+          for i,h in enumerate(homes):
+              p=h/"config/config.toml"; s=p.read_text()
+              peers=",".join(f"{ids[j]}@127.0.0.1:{27656+j*10}" for j in range(4) if j!=i)
+              s=re.sub(r'(?m)^persistent_peers = .*$',f'persistent_peers = "{peers}"',s)
+              s=re.sub(r'(?m)^addr_book_strict = .*$', 'addr_book_strict = false',s)
+              s=re.sub(r'(?m)^allow_duplicate_ip = .*$', 'allow_duplicate_ip = true',s)
+              s=re.sub(r'(?m)^external_address = .*$', 'external_address = ""',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26656"',f'laddr = "tcp://127.0.0.1:{27656+i*10}"',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26657"',f'laddr = "tcp://127.0.0.1:{27657+i*10}"',s)
+              s=re.sub(r'(?m)^proxy_app = .*$',f'proxy_app = "tcp://127.0.0.1:{27658+i*10}"',s)
+              p.write_text(s)
+              p=h/"config/app.toml"; s=p.read_text()
+              s=re.sub(r'(?m)^address = "[^"]*:9090"',f'address = "127.0.0.1:{29090+i*10}"',s)
+              s=re.sub(r'(?m)^address = "[^"]*:9091"',f'address = "127.0.0.1:{29091+i*10}"',s)
+              p.write_text(s)
+          PY
+          pids=()
+          cleanup() {
+            for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+            for i in 0 1 2 3; do tail -n 15 "$RUNNER_TEMP/quorum-$i.log" || true; done
+          }
+          trap cleanup EXIT
+          for i in 0 1 2 3; do
+            "$B" start --home "$N/node$i/simd" --minimum-gas-prices 0stake > "$RUNNER_TEMP/quorum-$i.log" 2>&1 &
+            pids+=("$!")
+          done
+          height() { curl -fsS "http://127.0.0.1:$((27657+$1*10))/status" | jq -er '.result.sync_info.latest_block_height'; }
+          wait_height() {
+            for attempt in $(seq 1 90); do
+              h=$(height "$1" 2>/dev/null || echo 0)
+              if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= $2 )); then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          for i in 0 1 2 3; do wait_height "$i" 4; done
+          hash=""
+          for i in 0 1 2 3; do
+            v=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=3" | jq -er '.result.block_id.hash')
+            test -n "$v"
+            if [ -z "$hash" ]; then hash="$v"; else test "$hash" = "$v"; fi
+          done
+          echo "PASS four validators agree on block 3"
+          # Compare bank supply at the same committed height on every validator.
+          supply=""
+          for i in 0 1 2 3; do
+            observed=$("$B" query bank total --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height 3 -o json | jq -cer '.supply | select(length > 0) | sort_by(.denom)')
+            if [ -z "$supply" ]; then supply="$observed"; else test "$supply" = "$observed"; fi
+          done
+          echo "PASS four validators agree on bank supply at height 3"
+          kill "${pids[3]}"
+          wait "${pids[3]}" || true
+          before=$(height 0)
+          wait_height 0 "$((before+3))"
+          echo "PASS consensus with one validator offline"
+          kill "${pids[2]}"
+          wait "${pids[2]}" || true
+          sleep 8
+          before=$(height 0)
+          sleep 15
+          test "$(height 0)" = "$before"
+          echo "PASS quorum loss halts consensus"
+          "$B" start --home "$N/node2/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-2.log" 2>&1 &
+          pids[2]=$!
+          wait_height 0 "$((before+3))"
+          wait_height 2 "$((before+3))"
+          echo "PASS consensus recovers after validator restart"
+          recovered=$((before+3))
+          wait_height 1 "$recovered"
+          reference=""
+          for i in 0 1 2; do
+            state=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+            if [ -z "$reference" ]; then reference="$state"; else test "$reference" = "$state"; fi
+          done
+          echo "PASS recovered validators agree on block and application hash"
+          "$B" start --home "$N/node3/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-3.log" 2>&1 &
+          pids[3]=$!
+          wait_height 3 "$recovered"
+          state=$(curl -fsS "http://127.0.0.1:27687/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+          test "$reference" = "$state"
+          echo "PASS fourth validator catches up to recovered application state"
+      - name: Package only after runtime regression passes
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hotx-release"
+          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
+          cd "$RUNNER_TEMP/hotx-release"
+          sha256sum simd > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-linux-${{ matrix.arch }}-integrated-tested
+          path: ${{ runner.temp }}/hotx-release/
+          if-no-files-found: error
+ -count=1 -v | tee "$RUNNER_TEMP/hotx-reserve-test.log"
+          grep -F -- '--- PASS: TestHOTXReserveFunding ' "$RUNNER_TEMP/hotx-reserve-test.log"
+          grep -F -- '--- PASS: TestHOTXRepeatedReserveExhaustion ' "$RUNNER_TEMP/hotx-reserve-test.log"
+          cd simapp
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/simd" ./simd
+          test "$(go env GOARCH)" = '${{ matrix.arch }}'
+          "$RUNNER_TEMP/simd" version
+          sha256sum "$RUNNER_TEMP/simd"
+      - name: Initialize native HOTX denomination
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          H="$RUNNER_TEMP/hotx"
+          "$B" init hotx --chain-id hotx-dev-1 --home "$H"
+          G="$H/config/genesis.json"
+          jq '.app_state.staking.params.bond_denom="uhotx" | .app_state.mint.params.mint_denom="uhotx" | .app_state.mint.params.inflation_min="0.000000000000000000" | .app_state.mint.params.inflation_max="0.000000000000000000" | .app_state.mint.minter.inflation="0.000000000000000000" | .app_state.crisis.constant_fee.denom="uhotx"' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          jq '.app_state.gov.params.min_deposit=[{"denom":"uhotx","amount":"1000000"}] | .app_state.gov.params.voting_period="60s" | .app_state.gov.params.expedited_voting_period="15s" | .app_state.gov.params.expedited_min_deposit=[{"denom":"uhotx","amount":"5000000"}]' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          "$B" keys add validator --keyring-backend test --home "$H" >/dev/null 2>&1
+          "$B" keys add recipient --keyring-backend test --home "$H" >/dev/null 2>&1
+          P="$GITHUB_WORKSPACE/hotx-policy/economics"
+          python3 - "$P/genesis-policy.json" <<'PY' > "$RUNNER_TEMP/allocations.tsv"
+          import json,sys
+          for k,v in json.load(open(sys.argv[1]))["allocations"].items():
+              print(k,v,sep="\t")
+          PY
+          echo '{}' > "$RUNNER_TEMP/addresses.json"
+          cat > "$RUNNER_TEMP/reserve-address.go" <<'GO'
+          package main
+          import (
+              "fmt"
+              authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+          )
+          func main() {
+              fmt.Println(authtypes.NewModuleAddress("hotx_reserve").String())
+          }
+          GO
+          while read -r name amount; do
+            if [ "$name" = community_rewards ]; then
+              addr=$(cd "$GITHUB_WORKSPACE/sdk" && go run "$RUNNER_TEMP/reserve-address.go")
+              echo "Derived reserve address: $addr"
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H" --module-name hotx_reserve
+              jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+              mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+              continue
+            elif [ "$name" = treasury ]; then
+              for signer in treasury1 treasury2 treasury3; do
+                "$B" keys add "$signer" --keyring-backend test --home "$H" >/dev/null 2>&1
+              done
+              "$B" keys add treasury --multisig treasury1,treasury2,treasury3 --multisig-threshold 2 --keyring-backend test --home "$H" >/dev/null 2>&1
+            else
+              "$B" keys add "$name" --keyring-backend test --home "$H" >/dev/null 2>&1
+            fi
+            addr=$("$B" keys show "$name" -a --keyring-backend test --home "$H")
+            if [ "$name" = founders ]; then
+              now=$(date +%s)
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --vesting-amount "${amount}uhotx" --vesting-end-time "$((now+126230400))" --home "$H"
+            else
+              "$B" genesis add-genesis-account "$addr" "${amount}uhotx" --home "$H"
+            fi
+            jq --arg k "$name" --arg v "$addr" '.+{($k):$v}' "$RUNNER_TEMP/addresses.json" > "$RUNNER_TEMP/addresses.tmp"
+            mv "$RUNNER_TEMP/addresses.tmp" "$RUNNER_TEMP/addresses.json"
+          done < "$RUNNER_TEMP/allocations.tsv"
+          python3 "$P/check_genesis.py" "$G" "$RUNNER_TEMP/addresses.json"
+          founder=$(jq -r .founders "$RUNNER_TEMP/addresses.json")
+          python3 - "$G" "$founder" <<'PY'
+          import json,sys,datetime,calendar
+          p,a=sys.argv[1:]
+          g=json.load(open(p))
+          t=datetime.datetime.fromisoformat(g["genesis_time"].replace("Z","+00:00"))
+          start=int(t.timestamp())
+          def month(n):
+              y,m=divmod(t.year*12+t.month-1+n,12)
+              return int(t.replace(year=y,month=m+1,day=min(t.day,calendar.monthrange(y,m+1)[1])).timestamp())
+          periods=[]
+          prev=start
+          for n in range(12,49):
+              end=month(n)
+              periods.append({"length":str(end-prev),"amount":[{"denom":"uhotx","amount":str(3750000000000 if n==12 else 312500000000)}]})
+              prev=end
+          assert sum(int(x["amount"][0]["amount"]) for x in periods)==15000000000000
+          for i,x in enumerate(g["app_state"]["auth"]["accounts"]):
+              if x.get("base_vesting_account",{}).get("base_account",{}).get("address")==a:
+                  b=x["base_vesting_account"]
+                  b["end_time"]=str(prev)
+                  g["app_state"]["auth"]["accounts"][i]={"@type":"/cosmos.vesting.v1beta1.PeriodicVestingAccount","base_vesting_account":b,"start_time":str(start),"vesting_periods":periods}
+                  break
+          else:
+              raise RuntimeError("Founder account missing")
+          with open(p,"w") as f: json.dump(g,f)
+          PY
+          python3 - "$G" "$RUNNER_TEMP/addresses.json" <<'PYRESERVE'
+          import json, sys
+          from pathlib import Path
+
+          p = Path(sys.argv[1])
+          g = json.loads(p.read_text())
+          addresses = json.loads(Path(sys.argv[2]).read_text())
+          addr = addresses["community_rewards"]
+          state = g["app_state"]
+          accounts = state["auth"]["accounts"]
+
+          matches = []
+          for i, a in enumerate(accounts):
+              base = a.get("base_account", a)
+              if base.get("address") == addr:
+                  matches.append((i, a, base))
+
+          assert len(matches) == 1, "Reserve account missing or duplicated"
+          i, a, base = matches[0]
+
+          assert a["@type"] in (
+              "/cosmos.auth.v1beta1.BaseAccount",
+              "/cosmos.auth.v1beta1.ModuleAccount"
+          )
+          assert base.get("pub_key") is None
+
+          accounts[i] = {
+              "@type": "/cosmos.auth.v1beta1.ModuleAccount",
+              "base_account": base,
+              "name": "hotx_reserve",
+              "permissions": []
+          }
+
+          bank = state["bank"]
+          balances = [
+              c for b in bank["balances"]
+              if b["address"] == addr
+              for c in b["coins"]
+          ]
+
+          assert balances == [
+              {"denom": "uhotx", "amount": "30000000000000"}
+          ]
+
+          assert bank["supply"] == [
+              {"denom": "uhotx", "amount": "100000000000000"}
+          ]
+
+          p.write_text(json.dumps(g))
+          print("PASS reserve module account")
+          print("PASS reserve allocation")
+          print("PASS fixed genesis supply")
+          PYRESERVE
+          "$B" genesis gentx development 1000000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H"
+          "$B" genesis collect-gentxs --home "$H"
+          "$B" genesis validate-genesis --home "$H"
+          "$B" start --home "$H" --minimum-gas-prices 0uhotx > "$RUNNER_TEMP/node.log" 2>&1 &
+          node_pid=$!
+          trap 'kill "$node_pid" 2>/dev/null || true; wait "$node_pid" 2>/dev/null || true; tail -n 40 "$RUNNER_TEMP/node.log"' EXIT
+          for i in $(seq 1 90); do
+            h=$(curl -fsS localhost:26657/status | jq -r '.result.sync_info.latest_block_height' || true)
+            if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= 2 )); then break; fi
+            sleep 1
+          done
+          A=$("$B" keys show recipient -a --keyring-backend test --home "$H")
+          T=$(jq -r .treasury "$RUNNER_TEMP/addresses.json")
+          K="$RUNNER_TEMP"
+          "$B" tx bank send "$T" "$A" 2000000uhotx --generate-only --chain-id hotx-dev-1 --home "$H" --keyring-backend test --gas 200000 > "$K/unsigned.json"
+          for signer in treasury1 treasury2; do
+            "$B" tx sign "$K/unsigned.json" --from "$signer" --multisig "$T" --chain-id hotx-dev-1 --home "$H" --keyring-backend test --output-document "$K/$signer.json"
+          done
+          if "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/one.json" 2>"$K/one.err"; then
+            "$B" tx broadcast "$K/one.json" --home "$H" -o json > "$K/one-result.json"
+            jq -e '.code != 0' "$K/one-result.json"
+          else
+            grep -Ei 'signature|threshold|signer' "$K/one.err"
+          fi
+          "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" "$K/treasury2.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/two.json"
+          "$B" tx broadcast "$K/two.json" --home "$H" -o json | jq -e '.code == 0'
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'; then
+              echo "PASS treasury two-signature transfer"
+              break
+            fi
+            sleep 1
+          done
+          "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'
+
+          "$B" tx bank send development "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --output json > "$RUNNER_TEMP/tx.json"
+          jq -e '.code == 0' "$RUNNER_TEMP/tx.json"
+          for i in $(seq 1 30); do
+            if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="3000000")'; then
+              echo "PASS native HOTX transfer"
+              for sample in 1 2 3 4 5; do
+                "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+                sleep 3
+              done
+              R=$(jq -r .community_rewards "$RUNNER_TEMP/addresses.json")
+
+              reserve_balance() {
+                "$B" query bank balances "$R" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              BEFORE=$(reserve_balance)
+              sleep 15
+              AFTER=$(reserve_balance)
+
+              echo "Reserve before: $BEFORE"
+              echo "Reserve after: $AFTER"
+
+              test "$AFTER" -lt "$BEFORE"
+              echo "PASS automatic reserve-funded rewards"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS reward supply conservation"
+              D=$("$B" keys show development -a --keyring-backend test --home "$H")
+              V=$("$B" keys show development --bech val -a --keyring-backend test --home "$H")
+
+              "$B" query distribution rewards "$D" --home "$H" -o json |
+                tee "$RUNNER_TEMP/rewards.json"
+
+              jq -e --arg validator "$V" 'any(.rewards[] | select(.validator_address == $validator) | .reward[]; if type == "string" then test("^[0-9]+(\\.[0-9]+)?uhotx$") and (sub("uhotx$"; "") | tonumber > 0) else .denom == "uhotx" and (.amount | tonumber > 0) end)' "$RUNNER_TEMP/rewards.json"
+
+              echo "PASS validator reward accumulation"
+
+              wallet_balance() {
+                "$B" query bank balances "$D" --home "$H" -o json |
+                  jq -r '[.balances[] | select(.denom=="uhotx")][0].amount // "0"'
+              }
+
+              WB=$(wallet_balance)
+
+              "$B" tx distribution withdraw-rewards "$V" --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --gas 300000 --fees 0uhotx --yes -o json > "$RUNNER_TEMP/withdraw.json"
+
+              jq -e '.code == 0' "$RUNNER_TEMP/withdraw.json"
+
+              for attempt in $(seq 1 30); do
+                WA=$(wallet_balance)
+                if [ "$WA" -gt "$WB" ]; then
+                  break
+                fi
+                sleep 1
+              done
+
+              test "$WA" -gt "$WB"
+              echo "PASS validator reward withdrawal"
+
+              "$B" query bank total --home "$H" -o json |
+                jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+
+              echo "PASS post-withdrawal supply conservation"
+              # Exercise governance on the very same reserve-enabled binary.
+              "$B" tx gov submit-legacy-proposal --type text --title "HOTX integrated regression" --description "Private CI only" --deposit 1000000uhotx --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              for i in $(seq 1 30); do
+                if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'
+              "$B" tx gov vote 1 yes --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              for i in $(seq 1 120); do
+                if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'
+              "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+              echo "PASS integrated governance and supply conservation"
+              echo "PASS observed supply stability"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Private four-validator consensus regression
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/simd"
+          N="$RUNNER_TEMP/hotx-quorum"
+          "$B" testnet init-files --v 4 --output-dir "$N" --chain-id hotx-quorum-ci --keyring-backend test > "$RUNNER_TEMP/quorum-init.log" 2>&1
+          # Use isolated loopback ports and the same genesis for all nodes.
+          python3 - "$N" "$B" <<'PY'
+          import pathlib,sys,subprocess,re
+          root=pathlib.Path(sys.argv[1]); binary=sys.argv[2]
+          homes=sorted(root.glob("node*/simd"))
+          assert len(homes)==4, homes
+          ids=[subprocess.check_output([binary,"comet","show-node-id","--home",str(h)],text=True).strip() for h in homes]
+          for i,h in enumerate(homes):
+              p=h/"config/config.toml"; s=p.read_text()
+              peers=",".join(f"{ids[j]}@127.0.0.1:{27656+j*10}" for j in range(4) if j!=i)
+              s=re.sub(r'(?m)^persistent_peers = .*$',f'persistent_peers = "{peers}"',s)
+              s=re.sub(r'(?m)^addr_book_strict = .*$', 'addr_book_strict = false',s)
+              s=re.sub(r'(?m)^allow_duplicate_ip = .*$', 'allow_duplicate_ip = true',s)
+              s=re.sub(r'(?m)^external_address = .*$', 'external_address = ""',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26656"',f'laddr = "tcp://127.0.0.1:{27656+i*10}"',s)
+              s=re.sub(r'(?m)^laddr = "tcp://[^"]+:26657"',f'laddr = "tcp://127.0.0.1:{27657+i*10}"',s)
+              s=re.sub(r'(?m)^proxy_app = .*$',f'proxy_app = "tcp://127.0.0.1:{27658+i*10}"',s)
+              p.write_text(s)
+              p=h/"config/app.toml"; s=p.read_text()
+              s=re.sub(r'(?m)^address = "[^"]*:9090"',f'address = "127.0.0.1:{29090+i*10}"',s)
+              s=re.sub(r'(?m)^address = "[^"]*:9091"',f'address = "127.0.0.1:{29091+i*10}"',s)
+              p.write_text(s)
+          PY
+          pids=()
+          cleanup() {
+            for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+            for i in 0 1 2 3; do tail -n 15 "$RUNNER_TEMP/quorum-$i.log" || true; done
+          }
+          trap cleanup EXIT
+          for i in 0 1 2 3; do
+            "$B" start --home "$N/node$i/simd" --minimum-gas-prices 0stake > "$RUNNER_TEMP/quorum-$i.log" 2>&1 &
+            pids+=("$!")
+          done
+          height() { curl -fsS "http://127.0.0.1:$((27657+$1*10))/status" | jq -er '.result.sync_info.latest_block_height'; }
+          wait_height() {
+            for attempt in $(seq 1 90); do
+              h=$(height "$1" 2>/dev/null || echo 0)
+              if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= $2 )); then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          for i in 0 1 2 3; do wait_height "$i" 4; done
+          hash=""
+          for i in 0 1 2 3; do
+            v=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=3" | jq -er '.result.block_id.hash')
+            test -n "$v"
+            if [ -z "$hash" ]; then hash="$v"; else test "$hash" = "$v"; fi
+          done
+          echo "PASS four validators agree on block 3"
+          # Compare bank supply at the same committed height on every validator.
+          supply=""
+          for i in 0 1 2 3; do
+            observed=$("$B" query bank total --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height 3 -o json | jq -cer '.supply | select(length > 0) | sort_by(.denom)')
+            if [ -z "$supply" ]; then supply="$observed"; else test "$supply" = "$observed"; fi
+          done
+          echo "PASS four validators agree on bank supply at height 3"
+          kill "${pids[3]}"
+          wait "${pids[3]}" || true
+          before=$(height 0)
+          wait_height 0 "$((before+3))"
+          echo "PASS consensus with one validator offline"
+          kill "${pids[2]}"
+          wait "${pids[2]}" || true
+          sleep 8
+          before=$(height 0)
+          sleep 15
+          test "$(height 0)" = "$before"
+          echo "PASS quorum loss halts consensus"
+          "$B" start --home "$N/node2/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-2.log" 2>&1 &
+          pids[2]=$!
+          wait_height 0 "$((before+3))"
+          wait_height 2 "$((before+3))"
+          echo "PASS consensus recovers after validator restart"
+          recovered=$((before+3))
+          wait_height 1 "$recovered"
+          reference=""
+          for i in 0 1 2; do
+            state=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+            if [ -z "$reference" ]; then reference="$state"; else test "$reference" = "$state"; fi
+          done
+          echo "PASS recovered validators agree on block and application hash"
+          "$B" start --home "$N/node3/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-3.log" 2>&1 &
+          pids[3]=$!
+          wait_height 3 "$recovered"
+          state=$(curl -fsS "http://127.0.0.1:27687/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+          test "$reference" = "$state"
+          echo "PASS fourth validator catches up to recovered application state"
+      - name: Package only after runtime regression passes
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hotx-release"
+          cp "$RUNNER_TEMP/simd" "$RUNNER_TEMP/hotx-release/simd"
+          cd "$RUNNER_TEMP/hotx-release"
+          sha256sum simd > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-linux-${{ matrix.arch }}-integrated-tested
+          path: ${{ runner.temp }}/hotx-release/
+          if-no-files-found: error
+ -count=1 -v -p 1 | tee "$RUNNER_TEMP/hotx-mint-tests.log"
+          grep -F -- '--- PASS: TestHOTXReserveFunding (' "$RUNNER_TEMP/hotx-mint-tests.log"
+          grep -F -- '--- PASS: TestHOTXRepeatedReserveExhaustion (' "$RUNNER_TEMP/hotx-mint-tests.log"
           cd simapp
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/simd" ./simd
           test "$(go env GOARCH)" = '${{ matrix.arch }}'
