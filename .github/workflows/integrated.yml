@@ -182,7 +182,8 @@ jobs:
           "$B" genesis collect-gentxs --home "$H"
           "$B" genesis validate-genesis --home "$H"
           "$B" start --home "$H" --minimum-gas-prices 0uhotx > "$RUNNER_TEMP/node.log" 2>&1 &
-          trap 'tail -n 40 "$RUNNER_TEMP/node.log"' EXIT
+          node_pid=$!
+          trap 'kill "$node_pid" 2>/dev/null || true; wait "$node_pid" 2>/dev/null || true; tail -n 40 "$RUNNER_TEMP/node.log"' EXIT
           for i in $(seq 1 90); do
             h=$(curl -fsS localhost:26657/status | jq -r '.result.sync_info.latest_block_height' || true)
             if [[ "$h" =~ ^[0-9]+$ ]] && (( h >= 2 )); then break; fi
@@ -372,6 +373,20 @@ jobs:
           wait_height 0 "$((before+3))"
           wait_height 2 "$((before+3))"
           echo "PASS consensus recovers after validator restart"
+          recovered=$((before+3))
+          wait_height 1 "$recovered"
+          reference=""
+          for i in 0 1 2; do
+            state=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+            if [ -z "$reference" ]; then reference="$state"; else test "$reference" = "$state"; fi
+          done
+          echo "PASS recovered validators agree on block and application hash"
+          "$B" start --home "$N/node3/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-3.log" 2>&1 &
+          pids[3]=$!
+          wait_height 3 "$recovered"
+          state=$(curl -fsS "http://127.0.0.1:27687/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
+          test "$reference" = "$state"
+          echo "PASS fourth validator catches up to recovered application state"
       - name: Package only after runtime regression passes
         run: |
           set -euo pipefail
