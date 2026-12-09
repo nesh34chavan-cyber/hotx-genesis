@@ -356,6 +356,13 @@ jobs:
             if [ -z "$hash" ]; then hash="$v"; else test "$hash" = "$v"; fi
           done
           echo "PASS four validators agree on block 3"
+          # Compare bank supply at the same committed height on every validator.
+          supply=""
+          for i in 0 1 2 3; do
+            observed=$("$B" query bank total --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height 3 -o json | jq -cer '.supply | select(length > 0) | sort_by(.denom)')
+            if [ -z "$supply" ]; then supply="$observed"; else test "$supply" = "$observed"; fi
+          done
+          echo "PASS four validators agree on bank supply at height 3"
           kill "${pids[3]}"
           wait "${pids[3]}" || true
           before=$(height 0)
