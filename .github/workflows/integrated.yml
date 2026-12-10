@@ -374,6 +374,14 @@ jobs:
             if [ -z "$supply" ]; then supply="$observed"; else test "$supply" = "$observed"; fi
           done
           echo "PASS four validators agree on bank supply at height 3"
+          # Wallet/explorer read-path contract: compare REST bank supply to CLI
+          # at the same committed height, not a moving latest-state snapshot.
+          for i in 0 1 2 3; do
+            rest_supply=$(curl -fsS -H "x-cosmos-block-height: 3" "http://127.0.0.1:$((21317+i*10))/cosmos/bank/v1beta1/supply" | jq -cer '.supply | select(length > 0) | sort_by(.denom)')
+            test "$rest_supply" = "$supply"
+          done
+          echo "PASS wallet REST supply matches CLI at height 3"
+
           kill "${pids[3]}"
           wait "${pids[3]}" || true
           before=$(height 0)
