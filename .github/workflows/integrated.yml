@@ -310,7 +310,18 @@ jobs:
           set -euo pipefail
           B="$RUNNER_TEMP/simd"
           N="$RUNNER_TEMP/hotx-quorum"
-          "$B" testnet init-files --v 4 --output-dir "$N" --chain-id hotx-quorum-ci --keyring-backend test --bond-denom uhotx > "$RUNNER_TEMP/quorum-init.log" 2>&1
+          "$B" testnet init-files --help > "$RUNNER_TEMP/quorum-help.log"
+          if ! grep -q -- '--bond-denom' "$RUNNER_TEMP/quorum-help.log"; then
+            echo "::error::SDK testnet initializer lacks --bond-denom; native genesis must be generated before signing gentxs"
+            cat "$RUNNER_TEMP/quorum-help.log"
+            exit 1
+          fi
+          if ! "$B" testnet init-files --v 4 --output-dir "$N" --chain-id hotx-quorum-ci --keyring-backend test --bond-denom uhotx > "$RUNNER_TEMP/quorum-init.log" 2>&1; then
+            echo "::error::Native HOTX testnet initialization failed"
+            # Do not print raw initializer output: it may contain test key mnemonics.
+            grep -Ei '^(Error:|unknown flag:|panic:)' "$RUNNER_TEMP/quorum-init.log" | cut -c1-240 || true
+            exit 1
+          fi
           # Convert generated testnet genesis, including signed gentxs, only via the SDK denomination option.
           # Assert native denomination in the running network before accepting release artifacts.
           # Use isolated loopback ports and the same genesis for all nodes.
