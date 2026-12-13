@@ -310,7 +310,9 @@ jobs:
           set -euo pipefail
           B="$RUNNER_TEMP/simd"
           N="$RUNNER_TEMP/hotx-quorum"
-          "$B" testnet init-files --v 4 --output-dir "$N" --chain-id hotx-quorum-ci --keyring-backend test > "$RUNNER_TEMP/quorum-init.log" 2>&1
+          "$B" testnet init-files --v 4 --output-dir "$N" --chain-id hotx-quorum-ci --keyring-backend test --bond-denom uhotx > "$RUNNER_TEMP/quorum-init.log" 2>&1
+          # Convert generated testnet genesis, including signed gentxs, only via the SDK denomination option.
+          # Assert native denomination in the running network before accepting release artifacts.
           # Use isolated loopback ports and the same genesis for all nodes.
           python3 - "$N" "$B" <<'PY'
           import pathlib,sys,subprocess,re
@@ -343,7 +345,7 @@ jobs:
           }
           trap cleanup EXIT
           for i in 0 1 2 3; do
-            "$B" start --home "$N/node$i/simd" --minimum-gas-prices 0stake > "$RUNNER_TEMP/quorum-$i.log" 2>&1 &
+            "$B" start --home "$N/node$i/simd" --minimum-gas-prices 0uhotx > "$RUNNER_TEMP/quorum-$i.log" 2>&1 &
             pids+=("$!")
           done
           height() { curl -fsS "http://127.0.0.1:$((27657+$1*10))/status" | jq -er '.result.sync_info.latest_block_height'; }
@@ -373,7 +375,8 @@ jobs:
             observed=$("$B" query bank total --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height 3 -o json | jq -cer '.supply | select(length > 0) | sort_by(.denom)')
             if [ -z "$supply" ]; then supply="$observed"; else test "$supply" = "$observed"; fi
           done
-          echo "PASS four validators agree on bank supply at height 3"
+          echo "$supply" | jq -e 'length == 1 and .[0].denom == "uhotx" and (.[0].amount | tonumber > 0)'
+          echo "PASS four validators agree on native HOTX bank supply at height 3"
           # Wallet/explorer read-path contract: compare REST bank supply to CLI
           # at the same committed height, not a moving latest-state snapshot.
           for i in 0 1 2 3; do
@@ -394,7 +397,7 @@ jobs:
           sleep 15
           test "$(height 0)" = "$before"
           echo "PASS quorum loss halts consensus"
-          "$B" start --home "$N/node2/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-2.log" 2>&1 &
+          "$B" start --home "$N/node2/simd" --minimum-gas-prices 0uhotx >> "$RUNNER_TEMP/quorum-2.log" 2>&1 &
           pids[2]=$!
           wait_height 0 "$((before+3))"
           wait_height 2 "$((before+3))"
@@ -407,7 +410,7 @@ jobs:
             if [ -z "$reference" ]; then reference="$state"; else test "$reference" = "$state"; fi
           done
           echo "PASS recovered validators agree on block and application hash"
-          "$B" start --home "$N/node3/simd" --minimum-gas-prices 0stake >> "$RUNNER_TEMP/quorum-3.log" 2>&1 &
+          "$B" start --home "$N/node3/simd" --minimum-gas-prices 0uhotx >> "$RUNNER_TEMP/quorum-3.log" 2>&1 &
           pids[3]=$!
           wait_height 3 "$recovered"
           state=$(curl -fsS "http://127.0.0.1:27687/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
