@@ -407,6 +407,18 @@ jobs:
             test "$rest_supply" = "$supply"
           done
           echo "PASS wallet REST supply matches CLI at height 3"
+          # Explorer contract: REST block identity must match RPC on every node.
+          for i in 0 1 2 3; do
+            rpc_hash=$(curl -fsS "http://127.0.0.1:$((27657+i*10))/block?height=3" | jq -er '.result.block_id.hash')
+            rest_hash=$(curl -fsS "http://127.0.0.1:$((21317+i*10))/cosmos/base/tendermint/v1beta1/blocks/3" | jq -er '.block_id.hash')
+            # REST protobuf bytes are base64; RPC uses hexadecimal.
+            test "$(printf '%s' "$rest_hash" | base64 -d | od -An -v -tx1 | tr -d ' \n' | tr '[:lower:]' '[:upper:]')" = "$rpc_hash"
+            addr=$("$B" keys show validator -a --keyring-backend test --home "$N/node$i/simd")
+            cli=$("$B" query bank balances "$addr" --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height 3 -o json | jq -cer '.balances | sort_by(.denom)')
+            rest=$(curl -fsS -H "x-cosmos-block-height: 3" "http://127.0.0.1:$((21317+i*10))/cosmos/bank/v1beta1/balances/$addr" | jq -cer '.balances | sort_by(.denom)')
+            test "$cli" = "$rest"
+          done
+          echo "PASS explorer block identity and wallet balances across four validators"
 
           kill "${pids[3]}"
           wait "${pids[3]}" || true
