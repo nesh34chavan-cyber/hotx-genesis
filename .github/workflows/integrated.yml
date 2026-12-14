@@ -443,6 +443,21 @@ jobs:
           done
           echo "PASS wallet signed transfer committed across four validators"
 
+          # Replay the identical signed bytes against a different validator.
+          # A cache rejection or stale account sequence is acceptable; a
+          # successful CheckTx is not. Verify balances at a later common height.
+          replay="$RUNNER_TEMP/wallet-replay.json"
+          "$B" tx broadcast "$RUNNER_TEMP/wallet-signed.json" --node tcp://127.0.0.1:27677 --home "$sender_home" -o json > "$replay"
+          jq -e '(.code | tonumber) != 0' "$replay"
+          replay_height=$(( $(height 0) + 3 ))
+          for i in 0 1 2 3; do
+            wait_height "$i" "$replay_height"
+            "$B" query bank balances "$recipient" --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height "$replay_height" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="9001234567")'
+            "$B" query bank balances "$sender" --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height "$replay_height" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="8998765433")'
+          done
+          echo "PASS identical signed transaction replay rejected without balance changes"
+
+
           kill "${pids[3]}"
           wait "${pids[3]}" || true
           before=$(height 0)
