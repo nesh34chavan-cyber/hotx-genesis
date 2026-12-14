@@ -457,6 +457,20 @@ jobs:
           done
           echo "PASS identical signed transaction replay rejected without balance changes"
 
+          # Sign with a deliberately incorrect chain ID using the current sequence.
+          "$B" tx bank send "$sender" "$recipient" 1234567uhotx --generate-only --chain-id hotx-quorum-ci --home "$sender_home" --keyring-backend test --gas 200000 --fees 0uhotx > "$RUNNER_TEMP/wallet-negative-unsigned.json"
+          "$B" tx sign "$RUNNER_TEMP/wallet-negative-unsigned.json" --from validator --chain-id hotx-wrong-chain-ci --node tcp://127.0.0.1:27657 --home "$sender_home" --keyring-backend test --output-document "$RUNNER_TEMP/wallet-wrong-chain.json"
+          "$B" tx broadcast "$RUNNER_TEMP/wallet-wrong-chain.json" --node tcp://127.0.0.1:27667 --home "$sender_home" -o json > "$RUNNER_TEMP/wallet-wrong-chain-result.json"
+          jq -e '(.code | tonumber) != 0 and (.raw_log | test("signature|verification"; "i"))' "$RUNNER_TEMP/wallet-wrong-chain-result.json"
+          negative_height=$(( $(height 0) + 3 ))
+          for i in 0 1 2 3; do
+            wait_height "$i" "$negative_height"
+            "$B" query bank balances "$recipient" --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height "$negative_height" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="9001234567")'
+            "$B" query bank balances "$sender" --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height "$negative_height" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="8998765433")'
+          done
+          echo "PASS wrong-chain signature rejected without balance changes"
+
+
 
           kill "${pids[3]}"
           wait "${pids[3]}" || true
