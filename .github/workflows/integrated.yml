@@ -470,6 +470,21 @@ jobs:
           done
           echo "PASS wrong-chain signature rejected without balance changes"
 
+          # Modify the signed message without re-signing; the signature must fail.
+          "$B" tx sign "$RUNNER_TEMP/wallet-negative-unsigned.json" --from validator --chain-id hotx-quorum-ci --node tcp://127.0.0.1:27657 --home "$sender_home" --keyring-backend test --output-document "$RUNNER_TEMP/wallet-valid-negative.json"
+          jq -e '.body.messages[0].amount[0].amount == "1234567"' "$RUNNER_TEMP/wallet-valid-negative.json"
+          jq '.body.messages[0].amount[0].amount = "1234568"' "$RUNNER_TEMP/wallet-valid-negative.json" > "$RUNNER_TEMP/wallet-tampered.json"
+          "$B" tx broadcast "$RUNNER_TEMP/wallet-tampered.json" --node tcp://127.0.0.1:27677 --home "$sender_home" -o json > "$RUNNER_TEMP/wallet-tampered-result.json"
+          jq -e '(.code | tonumber) != 0 and (.raw_log | test("signature|verification"; "i"))' "$RUNNER_TEMP/wallet-tampered-result.json"
+          tampered_height=$(( $(height 0) + 3 ))
+          for i in 0 1 2 3; do
+            wait_height "$i" "$tampered_height"
+            "$B" query bank balances "$recipient" --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height "$tampered_height" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="9001234567")'
+            "$B" query bank balances "$sender" --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height "$tampered_height" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="8998765433")'
+          done
+          echo "PASS tampered signed transaction rejected without balance changes"
+
+
 
 
           kill "${pids[3]}"
