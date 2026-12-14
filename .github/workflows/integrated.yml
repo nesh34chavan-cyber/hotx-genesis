@@ -420,6 +420,29 @@ jobs:
           done
           echo "PASS explorer block identity and wallet balances across four validators"
 
+          # Wallet write path: sign offline, broadcast through a different validator,
+          # and verify committed execution and balances on every node.
+          sender_home="$N/node0/simd"
+          sender=$("$B" keys show validator -a --keyring-backend test --home "$sender_home")
+          recipient=$("$B" keys show validator -a --keyring-backend test --home "$N/node1/simd")
+          "$B" tx bank send "$sender" "$recipient" 1234567uhotx --generate-only --chain-id hotx-quorum-ci --home "$sender_home" --keyring-backend test --gas 200000 --fees 0uhotx > "$RUNNER_TEMP/wallet-unsigned.json"
+          "$B" tx sign "$RUNNER_TEMP/wallet-unsigned.json" --from validator --chain-id hotx-quorum-ci --node tcp://127.0.0.1:27657 --home "$sender_home" --keyring-backend test --output-document "$RUNNER_TEMP/wallet-signed.json"
+          "$B" tx broadcast "$RUNNER_TEMP/wallet-signed.json" --node tcp://127.0.0.1:27667 --home "$sender_home" -o json > "$RUNNER_TEMP/wallet-broadcast.json"
+          jq -e '.code == 0' "$RUNNER_TEMP/wallet-broadcast.json"
+          txhash=$(jq -er '.txhash | select(length == 64)' "$RUNNER_TEMP/wallet-broadcast.json")
+          for attempt in $(seq 1 60); do
+            if "$B" query tx "$txhash" --node tcp://127.0.0.1:27657 --home "$sender_home" -o json > "$RUNNER_TEMP/wallet-committed.json" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          jq -e '.code == 0 and (.height | tonumber > 0)' "$RUNNER_TEMP/wallet-committed.json"
+          committed=$(jq -er '.height | tonumber' "$RUNNER_TEMP/wallet-committed.json")
+          for i in 0 1 2 3; do
+            wait_height "$i" "$committed"
+            "$B" query bank balances "$recipient" --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height "$committed" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="9001234567")'
+            "$B" query bank balances "$sender" --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height "$committed" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="8998765433")'
+          done
+          echo "PASS wallet signed transfer committed across four validators"
+
           kill "${pids[3]}"
           wait "${pids[3]}" || true
           before=$(height 0)
