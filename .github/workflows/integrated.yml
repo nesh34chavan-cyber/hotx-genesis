@@ -489,6 +489,16 @@ jobs:
           state=$(curl -fsS "http://127.0.0.1:27687/block?height=$recovered" | jq -cer '[.result.block_id.hash,.result.block.header.app_hash] | select(all(.[]; type == "string" and length > 0))')
           test "$reference" = "$state"
           echo "PASS fourth validator catches up to recovered application state"
+
+          # Verify the committed wallet transfer survives quorum loss and restart.
+          for i in 0 1 2 3; do
+            wait_height "$i" "$recovered"
+            node="tcp://127.0.0.1:$((27657+i*10))"
+            "$B" query tx "$txhash" --node "$node" --home "$N/node$i/simd" -o json | jq -e --arg hash "$txhash" --argjson h "$committed" '(.txhash | ascii_upcase) == ($hash | ascii_upcase) and (.height | tonumber) == $h and (.code | tonumber) == 0'
+            "$B" query bank balances "$recipient" --node "$node" --home "$N/node$i/simd" --height "$recovered" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="9001234567")'
+            "$B" query bank balances "$sender" --node "$node" --home "$N/node$i/simd" --height "$recovered" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="8998765433")'
+          done
+          echo "PASS wallet transaction and balances persist after quorum recovery"
       - name: Package only after runtime regression passes
         run: |
           set -euo pipefail
