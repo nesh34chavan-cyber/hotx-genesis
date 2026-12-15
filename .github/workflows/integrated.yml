@@ -207,6 +207,14 @@ jobs:
           else
             grep -Ei 'signature|threshold|signer' "$K/one.err"
           fi
+          # A repeated signature must never satisfy the two-member threshold.
+          if "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" "$K/treasury1.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/duplicate.json" 2>"$K/duplicate.err"; then
+            "$B" tx broadcast "$K/duplicate.json" --home "$H" -o json > "$K/duplicate-result.json"
+            jq -e '(.code | tonumber) != 0' "$K/duplicate-result.json"
+          else
+            grep -Ei 'signature|threshold|signer|duplicate|public key' "$K/duplicate.err"
+          fi
+          echo "PASS duplicate treasury signature rejected"
           "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" "$K/treasury2.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/two.json"
           "$B" tx broadcast "$K/two.json" --home "$H" -o json | jq -e '.code == 0'
           for i in $(seq 1 30); do
