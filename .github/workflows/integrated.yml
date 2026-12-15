@@ -239,6 +239,13 @@ jobs:
           done
           "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'
 
+          # Replay a successfully settled treasury transaction; no second credit is allowed.
+          "$B" tx broadcast "$K/two.json" --home "$H" -o json > "$K/treasury-replay.json"
+          jq -e '(.code | tonumber) != 0' "$K/treasury-replay.json"
+          sleep 10
+          "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="2000000")'
+          echo "PASS treasury replay rejected without duplicate credit"
+
           "$B" tx bank send development "$A" 1000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --output json > "$RUNNER_TEMP/tx.json"
           jq -e '.code == 0' "$RUNNER_TEMP/tx.json"
           for i in $(seq 1 30); do
