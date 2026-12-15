@@ -215,6 +215,19 @@ jobs:
             grep -Ei 'signature|threshold|signer|duplicate|public key' "$K/duplicate.err"
           fi
           echo "PASS duplicate treasury signature rejected"
+          # A non-member signature cannot authorize a treasury transfer.
+          if "$B" tx sign "$K/unsigned.json" --from development --multisig "$T" --chain-id hotx-dev-1 --home "$H" --keyring-backend test --output-document "$K/outsider.json" 2>"$K/outsider-sign.err"; then
+            if "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" "$K/outsider.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/outsider-tx.json" 2>"$K/outsider.err"; then
+              "$B" tx broadcast "$K/outsider-tx.json" --home "$H" -o json > "$K/outsider-result.json"
+              jq -e '(.code | tonumber) != 0' "$K/outsider-result.json"
+            else
+              grep -Ei 'signature|signer|public key|multisig|member' "$K/outsider.err"
+            fi
+          else
+            grep -Ei 'signature|signer|public key|multisig|member' "$K/outsider-sign.err"
+          fi
+          "$B" query bank balances "$A" --home "$H" -o json | jq -e '[.balances[] | select(.denom=="uhotx" and (.amount | tonumber)>0)] | length == 0'
+          echo "PASS unauthorized treasury signer rejected without recipient credit"
           "$B" tx multisign "$K/unsigned.json" treasury "$K/treasury1.json" "$K/treasury2.json" --chain-id hotx-dev-1 --home "$H" --keyring-backend test > "$K/two.json"
           "$B" tx broadcast "$K/two.json" --home "$H" -o json | jq -e '.code == 0'
           for i in $(seq 1 30); do
