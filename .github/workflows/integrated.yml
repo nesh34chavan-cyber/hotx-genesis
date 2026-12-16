@@ -313,14 +313,31 @@ jobs:
                 jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
 
               echo "PASS post-withdrawal supply conservation"
+              # CheckTx acceptance is not proof of successful committed execution.
+              committed_gov_tx() {
+                local name="$1" hash
+                shift
+                "$B" tx gov "$@" --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --gas 500000 --yes -o json > "$K/$name-check.json"
+                jq -e '(.code | tonumber) == 0' "$K/$name-check.json" || { cat "$K/$name-check.json"; return 1; }
+                hash=$(jq -er '.txhash | select(length == 64)' "$K/$name-check.json")
+                for attempt in $(seq 1 60); do
+                  if "$B" query tx "$hash" --home "$H" -o json > "$K/$name-committed.json" 2>/dev/null; then
+                    jq -e '(.code | tonumber) == 0 and (.height | tonumber) > 0' "$K/$name-committed.json" || { cat "$K/$name-committed.json"; return 1; }
+                    return 0
+                  fi
+                  sleep 1
+                done
+                echo "Governance transaction not indexed: $hash" >&2
+                return 1
+              }
               # Exercise governance on the very same reserve-enabled binary.
-              "$B" tx gov submit-legacy-proposal --type text --title "HOTX integrated regression" --description "Private CI only" --deposit 1000000uhotx --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              committed_gov_tx legacy-submit submit-legacy-proposal --type text --title "HOTX integrated regression" --description "Private CI only" --deposit 1000000uhotx
               for i in $(seq 1 30); do
                 if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'; then break; fi
                 sleep 1
               done
               "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'
-              "$B" tx gov vote 1 yes --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '.code == 0'
+              committed_gov_tx vote-1 vote 1 yes
               for i in $(seq 1 120); do
                 if "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'; then break; fi
                 sleep 1
@@ -333,13 +350,13 @@ jobs:
               "$B" query gov params --home "$H" -o json > "$K/gov-params.json"
               jq -e '.params.voting_period == "60s"' "$K/gov-params.json"
               jq --arg authority "$GOV" '{messages:[{"@type":"/cosmos.gov.v1.MsgUpdateParams",authority:$authority,params:(.params | .voting_period="75s")}],metadata:"",deposit:"1000000uhotx",title:"Private governance execution",summary:"Change private CI voting period",expedited:false}' "$K/gov-params.json" > "$K/gov-executable.json"
-              "$B" tx gov submit-proposal "$K/gov-executable.json" --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --gas 500000 --yes -o json | jq -e '(.code | tonumber) == 0'
+              committed_gov_tx executable-submit submit-proposal "$K/gov-executable.json"
               for i in $(seq 1 30); do
                 if "$B" query gov proposal 2 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'; then break; fi
                 sleep 1
               done
               "$B" query gov proposal 2 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'
-              "$B" tx gov vote 2 yes --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '(.code | tonumber) == 0'
+              committed_gov_tx vote-2 vote 2 yes
               for i in $(seq 1 120); do
                 if "$B" query gov proposal 2 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'; then break; fi
                 sleep 1
