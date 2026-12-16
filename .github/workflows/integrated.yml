@@ -348,7 +348,7 @@ jobs:
               # Governance v1 executable message: change only the private chain voting period.
               GOV=$(cd "$GITHUB_WORKSPACE/sdk" && go run "$RUNNER_TEMP/gov-address.go")
               "$B" query gov params --home "$H" -o json > "$K/gov-params.json"
-              jq -e '(.params // .).voting_period | test("^60(\\\\.0+)?s$")' "$K/gov-params.json" || { cat "$K/gov-params.json"; exit 1; }
+              jq -e '(.params // .).voting_period | IN("60s","60.0s","1m0s")' "$K/gov-params.json" || { cat "$K/gov-params.json"; exit 1; }
               jq --arg authority "$GOV" '{messages:[{"@type":"/cosmos.gov.v1.MsgUpdateParams",authority:$authority,params:((.params // .) | .voting_period="75s")}],metadata:"",deposit:"1000000uhotx",title:"Private governance execution",summary:"Change private CI voting period",expedited:false}' "$K/gov-params.json" > "$K/gov-executable.json"
               committed_gov_tx executable-submit submit-proposal "$K/gov-executable.json"
               for i in $(seq 1 30); do
@@ -362,7 +362,7 @@ jobs:
                 sleep 1
               done
               "$B" query gov proposal 2 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'
-              "$B" query gov params --home "$H" -o json | jq -e '(.params // .).voting_period | test("^75(\\\\.0+)?s$")'
+              "$B" query gov params --home "$H" -o json | jq -e '(.params // .).voting_period | IN("75s","75.0s","1m15s")'
               "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
               echo "PASS executable governance parameter update and supply conservation"
               echo "PASS observed supply stability"
