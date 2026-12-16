@@ -76,6 +76,7 @@ jobs:
               fmt.Println(authtypes.NewModuleAddress("hotx_reserve").String())
           }
           GO
+          sed 's/"hotx_reserve"/"gov"/' "$RUNNER_TEMP/reserve-address.go" > "$RUNNER_TEMP/gov-address.go"
           while read -r name amount; do
             if [ "$name" = community_rewards ]; then
               addr=$(cd "$GITHUB_WORKSPACE/sdk" && go run "$RUNNER_TEMP/reserve-address.go")
@@ -327,6 +328,26 @@ jobs:
               "$B" query gov proposal 1 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'
               "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
               echo "PASS integrated governance and supply conservation"
+              # Governance v1 executable message: change only the private chain voting period.
+              GOV=$(cd "$GITHUB_WORKSPACE/sdk" && go run "$RUNNER_TEMP/gov-address.go")
+              "$B" query gov params --home "$H" -o json > "$K/gov-params.json"
+              jq -e '.params.voting_period == "60s"' "$K/gov-params.json"
+              jq --arg authority "$GOV" '{messages:[{"@type":"/cosmos.gov.v1.MsgUpdateParams",authority:$authority,params:(.params | .voting_period="75s")}],metadata:"",deposit:"1000000uhotx",title:"Private governance execution",summary:"Change private CI voting period",expedited:false}' "$K/gov-params.json" > "$K/gov-executable.json"
+              "$B" tx gov submit-proposal "$K/gov-executable.json" --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --gas 500000 --yes -o json | jq -e '(.code | tonumber) == 0'
+              for i in $(seq 1 30); do
+                if "$B" query gov proposal 2 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 2 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'
+              "$B" tx gov vote 2 yes --from development --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes -o json | jq -e '(.code | tonumber) == 0'
+              for i in $(seq 1 120); do
+                if "$B" query gov proposal 2 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'; then break; fi
+                sleep 1
+              done
+              "$B" query gov proposal 2 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_PASSED"'
+              "$B" query gov params --home "$H" -o json | jq -e '.params.voting_period == "75s"'
+              "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
+              echo "PASS executable governance parameter update and supply conservation"
               echo "PASS observed supply stability"
               exit 0
             fi
