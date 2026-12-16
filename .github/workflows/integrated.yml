@@ -350,6 +350,24 @@ jobs:
               "$B" query gov params --home "$H" -o json > "$K/gov-params.json"
               jq -e '(.params // .).voting_period | IN("60s","60.0s","1m0s")' "$K/gov-params.json" || { cat "$K/gov-params.json"; exit 1; }
               jq --arg authority "$GOV" '{messages:[{"@type":"/cosmos.gov.v1.MsgUpdateParams",authority:$authority,params:((.params // .) | .voting_period="75s")}],metadata:"",deposit:"1000000uhotx",title:"Private governance execution",summary:"Change private CI voting period",expedited:false}' "$K/gov-params.json" > "$K/gov-executable.json"
+              # Sign a direct MsgUpdateParams as an ordinary funded account, bypassing proposals.
+              D=$("$B" keys show development -a --keyring-backend test --home "$H")
+              "$B" tx bank send "$D" "$A" 1uhotx --generate-only --chain-id hotx-dev-1 --home "$H" --keyring-backend test --gas 500000 > "$K/gov-direct-template.json"
+              jq --slurpfile p "$K/gov-executable.json" --arg signer "$D" '.body.messages = ($p[0].messages | map(.authority = $signer))' "$K/gov-direct-template.json" > "$K/gov-direct-unsigned.json"
+              "$B" tx sign "$K/gov-direct-unsigned.json" --from development --chain-id hotx-dev-1 --home "$H" --keyring-backend test --output-document "$K/gov-direct-signed.json"
+              "$B" tx broadcast "$K/gov-direct-signed.json" --home "$H" -o json > "$K/gov-direct-check.json"
+              if jq -e '(.code | tonumber) == 0' "$K/gov-direct-check.json"; then
+                hash=$(jq -er '.txhash | select(length == 64)' "$K/gov-direct-check.json")
+                for attempt in $(seq 1 60); do
+                  if "$B" query tx "$hash" --home "$H" -o json > "$K/gov-direct-result.json" 2>/dev/null; then break; fi
+                  sleep 1
+                done
+                jq -e '(.height | tonumber) > 0 and (.code | tonumber) != 0 and (.raw_log | test("authority|invalid signer|unauthorized"; "i"))' "$K/gov-direct-result.json"
+              else
+                jq -e '(.code | tonumber) != 0 and (.raw_log | test("authority|invalid signer|unauthorized"; "i"))' "$K/gov-direct-check.json"
+              fi
+              "$B" query gov params --home "$H" -o json | jq -e --slurpfile before "$K/gov-params.json" '(.params // .) == ($before[0].params // $before[0])'
+              echo "PASS unauthorized direct governance update rejected without parameter changes"
               committed_gov_tx executable-submit submit-proposal "$K/gov-executable.json"
               for i in $(seq 1 30); do
                 if "$B" query gov proposal 2 --home "$H" -o json | jq -e '(.proposal // .).status == "PROPOSAL_STATUS_VOTING_PERIOD"'; then break; fi
