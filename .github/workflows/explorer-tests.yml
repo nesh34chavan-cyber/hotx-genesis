@@ -1,0 +1,22 @@
+name: Explorer regression
+on:
+  push:
+    paths:
+      - 'explorer/**'
+      - '.github/workflows/explorer-tests.yml'
+  pull_request:
+    paths:
+      - 'explorer/**'
+      - '.github/workflows/explorer-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node --test explorer/index.test.mjs
