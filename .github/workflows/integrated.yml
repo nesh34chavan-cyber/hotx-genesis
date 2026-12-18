@@ -300,6 +300,26 @@ jobs:
                 "$B" query bank balances "$A" --home "$H" -o json | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="3012345")'
                 passwords | bash "$WR" balance ciwallet 2> "$W/balance.err" | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="987655")'
                 echo "PASS encrypted wallet signed transfer and balance reconciliation"
+                # Fund the recovered address, then sign from the second independent keyring.
+                "$B" tx bank send development "$recovered_a" 1000000uhotx --chain-id hotx-dev-1 --home "$H" --keyring-backend test --yes -o json | jq -e '(.code | tonumber) == 0'
+                for attempt in $(seq 1 45); do
+                  if "$B" query bank balances "$recovered_b" --home "$H" -o json | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="1000000")' >/dev/null; then break; fi
+                  sleep 1
+                done
+                "$B" query bank balances "$recovered_b" --home "$H" -o json | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="1000000")'
+                "$B" tx bank send "$recovered_b" "$addr" 23456uhotx --generate-only --chain-id hotx-dev-1 --home "$H" --keyring-backend test --gas 200000 --fees 0uhotx > "$W/recovered-unsigned.json"
+                passwords | "$B" tx sign "$W/recovered-unsigned.json" --from restored --chain-id hotx-dev-1 --node tcp://127.0.0.1:26657 --home "$W/recovery-b" --keyring-backend file --output-document "$W/recovered-signed.json" 2>"$W/sign.err"
+                jq -e 'any(.signatures[]; type=="string" and length>0)' "$W/recovered-signed.json" >/dev/null
+                "$B" tx broadcast "$W/recovered-signed.json" --home "$H" -o json > "$W/recovered-check.json"
+                hash=$(jq -er 'select((.code|tonumber)==0) | .txhash | select(test("^[A-Fa-f0-9]{64}$"))' "$W/recovered-check.json")
+                for attempt in $(seq 1 45); do
+                  if "$B" query tx "$hash" --home "$H" -o json > "$W/recovered-receipt.json" 2>/dev/null; then break; fi
+                  sleep 1
+                done
+                jq -e --arg hash "$hash" '(.tx_response // .) | (.code|tonumber)==0 and (.height|tonumber)>0 and .txhash==$hash' "$W/recovered-receipt.json"
+                "$B" query bank balances "$recovered_a" --home "$H" -o json | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="976544")'
+                "$B" query bank balances "$addr" --home "$H" -o json | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="1011111")'
+                echo "PASS recovered encrypted wallet signed transfer and balance reconciliation"
               )
               for sample in 1 2 3 4 5; do
                 "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
