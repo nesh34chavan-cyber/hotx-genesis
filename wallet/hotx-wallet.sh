@@ -19,6 +19,7 @@ check_chain() {
 }
 case "${1:-}" in
   create) [[ $# == 2 ]] || fail "create NAME"; key "$2"; localkey add "$2";;
+  recover) [[ $# == 2 ]] || fail "recover NAME"; key "$2"; [[ -t 0 && -t 1 ]] || fail "Recovery requires a private interactive terminal"; localkey add "$2" --recover;;
   address) [[ $# == 2 ]] || fail "address NAME"; key "$2"; localkey show "$2" -a;;
   balance) [[ $# == 2 ]] || fail "balance NAME"; key "$2"; check_chain
     address=$(localkey show "$2" -a)
@@ -42,5 +43,5 @@ case "${1:-}" in
       sleep 2
     done
     fail "Settlement unknown for $hash; query before retrying";;
-  *) fail "Usage: hotx-wallet.sh create|address|balance|send ...";;
+  *) fail "Usage: hotx-wallet.sh create|recover|address|balance|send ...";;
 esac
