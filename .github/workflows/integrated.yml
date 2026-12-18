@@ -254,6 +254,40 @@ jobs:
           for i in $(seq 1 30); do
             if "$B" query bank balances "$A" --home "$H" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="3000000")'; then
               echo "PASS native HOTX transfer"
+              # Exercise a separate encrypted wallet with disposable CI-only keys.
+              (
+                set +x
+                umask 077
+                W=$(mktemp -d "$RUNNER_TEMP/wallet.XXXXXX")
+                trap 'rm -rf "$W"' EXIT
+                export HOTX_BINARY="$B" HOTX_WALLET_HOME="$W/home"
+                WR="$GITHUB_WORKSPACE/hotx-policy/wallet/hotx-wallet.sh"
+                pw=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
+                passwords() { for n in $(seq 1 12); do printf '%s\n' "$pw"; done; }
+                passwords | bash "$WR" create ciwallet > "$W/create.out" 2> "$W/create.err"
+                addr=$(passwords | bash "$WR" address ciwallet 2> "$W/address.err")
+                [[ "$addr" =~ ^cosmos1[a-z0-9]{38}$ ]]
+                test -d "$HOTX_WALLET_HOME/keyring-file"
+                "$B" tx bank send development "$addr" 1000000uhotx --chain-id hotx-dev-1 --home "$H" --keyring-backend test --yes -o json | jq -e '(.code | tonumber) == 0'
+                for attempt in $(seq 1 45); do
+                  if passwords | bash "$WR" balance ciwallet 2> "$W/balance.err" | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="1000000")' >/dev/null; then break; fi
+                  sleep 1
+                done
+                passwords | bash "$WR" balance ciwallet 2> "$W/balance.err" | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="1000000")'
+                "$B" tx bank send "$addr" "$A" 12345uhotx --generate-only --chain-id hotx-dev-1 --home "$H" --keyring-backend test --gas 200000 --fees 0uhotx > "$W/unsigned.json"
+                passwords | "$B" tx sign "$W/unsigned.json" --from ciwallet --chain-id hotx-dev-1 --node tcp://127.0.0.1:26657 --home "$HOTX_WALLET_HOME" --keyring-backend file --output-document "$W/signed.json" 2> "$W/sign.err"
+                jq -e 'any(.signatures[]; type=="string" and length>0)' "$W/signed.json" >/dev/null
+                "$B" tx broadcast "$W/signed.json" --home "$H" -o json > "$W/check.json"
+                hash=$(jq -er 'select((.code|tonumber)==0) | .txhash | select(test("^[A-Fa-f0-9]{64}$"))' "$W/check.json")
+                for attempt in $(seq 1 45); do
+                  if "$B" query tx "$hash" --home "$H" -o json > "$W/receipt.json" 2>/dev/null; then break; fi
+                  sleep 1
+                done
+                jq -e --arg hash "$hash" '(.tx_response // .) | (.code|tonumber)==0 and (.height|tonumber)>0 and .txhash==$hash' "$W/receipt.json"
+                "$B" query bank balances "$A" --home "$H" -o json | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="3012345")'
+                passwords | bash "$WR" balance ciwallet 2> "$W/balance.err" | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="987655")'
+                echo "PASS encrypted wallet signed transfer and balance reconciliation"
+              )
               for sample in 1 2 3 4 5; do
                 "$B" query bank total --home "$H" -o json | jq -e '.supply == [{"denom":"uhotx","amount":"100000000000000"}]'
                 sleep 3
