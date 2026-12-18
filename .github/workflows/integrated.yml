@@ -268,6 +268,19 @@ jobs:
                 addr=$(passwords | bash "$WR" address ciwallet 2> "$W/address.err")
                 [[ "$addr" =~ ^cosmos1[a-z0-9]{38}$ ]]
                 test -d "$HOTX_WALLET_HOME/keyring-file"
+                # Restore a disposable mnemonic into two independent encrypted homes.
+                # Never print seed material or password prompts to CI logs.
+                seed=$("$B" keys mnemonic 2>"$W/mnemonic.err")
+                for home in "$W/recovery-a" "$W/recovery-b"; do
+                  { printf '%s\n' "$seed"; passwords; } | "$B" keys add restored --recover --keyring-backend file --home "$home" > "$W/recover.out" 2> "$W/recover.err"
+                  test -d "$home/keyring-file"
+                done
+                unset seed
+                recovered_a=$(passwords | "$B" keys show restored -a --keyring-backend file --home "$W/recovery-a" 2>"$W/recover.err")
+                recovered_b=$(passwords | "$B" keys show restored -a --keyring-backend file --home "$W/recovery-b" 2>"$W/recover.err")
+                [[ "$recovered_a" =~ ^cosmos1[a-z0-9]{38}$ ]]
+                test "$recovered_a" = "$recovered_b"
+                echo "PASS independent encrypted mnemonic recovery address equivalence"
                 "$B" tx bank send development "$addr" 1000000uhotx --chain-id hotx-dev-1 --home "$H" --keyring-backend test --yes -o json | jq -e '(.code | tonumber) == 0'
                 for attempt in $(seq 1 45); do
                   if passwords | bash "$WR" balance ciwallet 2> "$W/balance.err" | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="1000000")' >/dev/null; then break; fi
