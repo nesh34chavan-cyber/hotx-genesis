@@ -28,6 +28,19 @@ case "${1:-}" in
     [[ "$4" =~ ^[1-9][0-9]{0,14}$ ]] || fail "Invalid integer amount"
     check_chain
     # SDK validates address checksum and prompts for confirmation; no automatic approval.
-    "$B" tx bank send "$2" "$3" "${4}uhotx" --chain-id "$CHAIN" --node "$NODE" --home "$H" --keyring-backend file --gas 200000 --fees 0uhotx -o json;;
+    response=$("$B" tx bank send "$2" "$3" "${4}uhotx" --chain-id "$CHAIN" --node "$NODE" --home "$H" --keyring-backend file --gas 200000 --fees 0uhotx --broadcast-mode sync -o json)
+    printf '%s\n' "$response"
+    jq -e '(.code | tonumber) == 0' <<<"$response" >/dev/null || fail "Transaction rejected at broadcast"
+    hash=$(jq -er '.txhash | select(type == "string" and test("^[A-Fa-f0-9]{64}$"))' <<<"$response") || fail "Missing transaction hash; settlement unknown"
+    for ((attempt=0; attempt<30; attempt++)); do
+      check_chain
+      if receipt=$("$B" query tx "$hash" --node "$NODE" --home "$H" -o json 2>/dev/null); then
+        printf '%s\n' "$receipt"
+        jq -e --arg hash "$hash" '(.txhash | ascii_upcase) == ($hash | ascii_upcase) and (.height | tonumber) > 0 and (.code | tonumber) == 0' <<<"$receipt" >/dev/null || fail "Transaction execution failed or receipt invalid"
+        exit 0
+      fi
+      sleep 2
+    done
+    fail "Settlement unknown for $hash; query before retrying";;
   *) fail "Usage: hotx-wallet.sh create|address|balance|send ...";;
 esac
