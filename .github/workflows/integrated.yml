@@ -6,6 +6,8 @@ on:
       - '.github/workflows/integrated.yml'
       - 'patches/**'
       - 'economics/**'
+      - 'wallet/**'
+      - 'explorer/**'
 permissions:
   contents: read
 jobs:
