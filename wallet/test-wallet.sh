@@ -50,3 +50,9 @@ test "$(grep -c '^query tx$' "$TRACE")" = 30
 if bash "$W" send alice "$addr" 0 > "$T/out" 2>&1; then exit 1; fi
 test ! -s "$TRACE"
 echo 'PASS invalid amount'
+
+: > "$TRACE"
+if bash "$W" recover alice </dev/null > "$T/out" 2>&1; then exit 1; fi
+grep -q 'Recovery requires a private interactive terminal' "$T/out"
+test ! -s "$TRACE"
+echo 'PASS noninteractive recovery rejected'
