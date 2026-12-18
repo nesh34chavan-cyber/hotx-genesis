@@ -1,0 +1,17 @@
+name: HOTX wallet contract
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'wallet/**'
+      - '.github/workflows/wallet-contract.yml'
+permissions:
+  contents: read
+jobs:
+  wallet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n wallet/hotx-wallet.sh && bash -n wallet/test-wallet.sh
+      - run: bash wallet/test-wallet.sh
