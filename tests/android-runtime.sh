@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Isolated CI test only. No production wallet, node, or credentials are used.
+set -euo pipefail
+umask 077
+B="$RUNNER_TEMP/simd-linux"
+test -x "$B"
+test -s "$RUNNER_TEMP/simd-android-x86_64"
+W=$(mktemp -d "$RUNNER_TEMP/android-wallet.XXXXXX")
+H="$W/node"
+CHAIN=hotx-android-ci-1
+RPC=tcp://127.0.0.1:26657
+D=/data/local/tmp/hotx-wallet-ci
+node_pid=
+android_dir_created=0
+cleanup() {
+  if [ -n "$node_pid" ]; then
+    kill "$node_pid" 2>/dev/null || true
+    wait "$node_pid" 2>/dev/null || true
+  fi
+  adb reverse --remove tcp:26657 >/dev/null 2>&1 || true
+  if [ "$android_dir_created" -eq 1 ]; then adb shell "rm -rf '$D'" >/dev/null 2>&1 || true; fi
+  rm -rf "$W"
+}
+trap cleanup EXIT
+# Never reuse an existing Android wallet directory.
+adb shell "test ! -e '$D' && mkdir -m 700 '$D'"
+android_dir_created=1
+adb push "$RUNNER_TEMP/simd-android-x86_64" "$D/simd" >/dev/null
+adb shell 'sh -s' <<'ANDROID'
+set -eu
+umask 077
+D=/data/local/tmp/hotx-wallet-ci
+export HOME="$D"
+B="$D/simd"
+chmod 700 "$B"
+"$B" --home "$D/client" version
+"$B" --home "$D/client" keys --help >/dev/null
+"$B" --home "$D/client" tx --help >/dev/null
+# Generate credentials only on the emulator; never echo them to CI output.
+pw=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+test "$(printf %s "$pw" | wc -c)" -eq 48
+printf '%s\n' "$pw" > "$D/password"
+passwords() {
+  n=0
+  while [ "$n" -lt 12 ]; do printf '%s\n' "$pw"; n=$((n+1)); done
+}
+seed=$("$B" keys mnemonic --home "$D/client" 2>"$D/mnemonic.err")
+test -n "$seed"
+for h in "$D/recovery-a" "$D/recovery-b"; do
+  { printf '%s\n' "$seed"; passwords; } | "$B" keys add restored --recover --keyring-backend file --home "$h" >"$D/recover.out" 2>"$D/recover.err"
+  test -d "$h/keyring-file"
+done
+unset seed
+a=$(passwords | "$B" keys show restored -a --keyring-backend file --home "$D/recovery-a" 2>"$D/address.err")
+b=$(passwords | "$B" keys show restored -a --keyring-backend file --home "$D/recovery-b" 2>"$D/address.err")
+test "$a" = "$b"
+test -n "$a"
+printf '%s\n' "$a" > "$D/address"
+echo "PASS Android encrypted recovery address equivalence"
+ANDROID
+adb pull "$D/address" "$W/address" >/dev/null
+A=$(tr -d '\r\n' < "$W/address")
+[[ "$A" =~ ^cosmos1[a-z0-9]{38}$ ]]
+# Build a disposable, zero-fee single-validator chain using the patched Linux binary.
+# A small fixture supply is intentionally used, not the project's mainnet allocations.
+"$B" init android-ci --chain-id "$CHAIN" --home "$H" >/dev/null 2>&1
+G="$H/config/genesis.json"
+jq '.app_state.staking.params.bond_denom="uhotx" |
+    .app_state.mint.params.mint_denom="uhotx" |
+    .app_state.mint.params.inflation_min="0.000000000000000000" |
+    .app_state.mint.params.inflation_max="0.000000000000000000" |
+    .app_state.mint.minter.inflation="0.000000000000000000" |
+    .app_state.crisis.constant_fee.denom="uhotx"' "$G" > "$G.tmp"
+mv "$G.tmp" "$G"
+for key in validator recipient; do
+  "$B" keys add "$key" --keyring-backend test --home "$H" >/dev/null 2>&1
+done
+V=$("$B" keys show validator -a --keyring-backend test --home "$H")
+R=$("$B" keys show recipient -a --keyring-backend test --home "$H")
+"$B" genesis add-genesis-account "$V" 2000000000uhotx --home "$H"
+"$B" genesis add-genesis-account "$A" 1000000uhotx --home "$H"
+"$B" genesis add-genesis-account "$R" 1000uhotx --home "$H"
+"$B" genesis gentx validator 1000000000uhotx --chain-id "$CHAIN" --keyring-backend test --home "$H" >/dev/null 2>&1
+"$B" genesis collect-gentxs --home "$H" >/dev/null
+"$B" genesis validate-genesis --home "$H"
+"$B" start --home "$H" --minimum-gas-prices 0uhotx --rpc.laddr tcp://127.0.0.1:26657 >"$W/node.log" 2>&1 &
+node_pid=$!
+ready=0
+for i in $(seq 1 90); do
+  if curl -fsS --max-time 2 http://127.0.0.1:26657/status 2>/dev/null | jq -e --arg chain "$CHAIN" '.result.node_info.network==$chain and (.result.sync_info.latest_block_height|tonumber)>=2' >/dev/null; then ready=1; break; fi
+  kill -0 "$node_pid" || break
+  sleep 1
+done
+if [ "$ready" -ne 1 ]; then tail -n 35 "$W/node.log"; exit 1; fi
+balance() {
+  "$B" query bank balances "$1" --node "$RPC" --home "$H" -o json |
+    jq -er '[.balances[] | select(.denom=="uhotx") | .amount | tonumber] | add // 0'
+}
+supply() {
+  "$B" query bank total --node "$RPC" --home "$H" -o json |
+    jq -er '[.supply[] | select(.denom=="uhotx") | .amount | tonumber] | add // 0'
+}
+test "$(balance "$A")" = 1000000
+test "$(balance "$R")" = 1000
+before_supply=$(supply)
+test "$before_supply" = 2001001000
+adb reverse tcp:26657 tcp:26657 >/dev/null
+"$B" tx bank send "$A" "$R" 12345uhotx --generate-only --chain-id "$CHAIN" --home "$H" --keyring-backend test --gas 200000 --fees 0uhotx > "$W/unsigned.json"
+adb push "$W/unsigned.json" "$D/unsigned.json" >/dev/null
+adb shell 'sh -s' <<'ANDROID'
+set -eu
+umask 077
+D=/data/local/tmp/hotx-wallet-ci
+export HOME="$D"
+B="$D/simd"
+pw=$(cat "$D/password")
+passwords() {
+  n=0
+  while [ "$n" -lt 12 ]; do printf '%s\n' "$pw"; n=$((n+1)); done
+}
+# Signing key never leaves Android; only the signed transaction is retrieved.
+passwords | "$B" tx sign "$D/unsigned.json" --from restored --chain-id hotx-android-ci-1 --node tcp://127.0.0.1:26657 --home "$D/recovery-b" --keyring-backend file --output-document "$D/signed.json" 2>"$D/sign.err"
+"$B" tx broadcast "$D/signed.json" --node tcp://127.0.0.1:26657 --home "$D/client" -o json > "$D/broadcast.json"
+ANDROID
+adb pull "$D/signed.json" "$W/signed.json" >/dev/null
+adb pull "$D/broadcast.json" "$W/broadcast.json" >/dev/null
+jq -e 'any(.signatures[]; type=="string" and length>0)' "$W/signed.json" >/dev/null
+hash=$(jq -er 'select((.code|tonumber)==0) | .txhash | select(test("^[A-Fa-f0-9]{64}$"))' "$W/broadcast.json")
+committed=0
+for i in $(seq 1 45); do
+  if "$B" query tx "$hash" --node "$RPC" --home "$H" -o json >"$W/receipt.json" 2>/dev/null; then committed=1; break; fi
+  sleep 1
+done
+test "$committed" -eq 1
+jq -e --arg hash "$hash" '(.tx_response // .) | (.code|tonumber)==0 and (.height|tonumber)>0 and .txhash==$hash' "$W/receipt.json"
+test "$(balance "$A")" = 987655
+test "$(balance "$R")" = 13345
+test "$(supply)" = "$before_supply"
+echo "PASS Android recovered wallet signed transfer and balance reconciliation"
+# Replay the exact Android-signed transaction and require an explicit rejection.
+"$B" tx broadcast "$W/signed.json" --node "$RPC" --home "$H" -o json >"$W/replay.json"
+jq -e '(.code|tonumber)!=0' "$W/replay.json" >/dev/null
+sleep 6
+test "$(balance "$A")" = 987655
+test "$(balance "$R")" = 13345
+test "$(supply)" = "$before_supply"
+echo "PASS Android signed replay rejected without duplicate credit; supply unchanged"
