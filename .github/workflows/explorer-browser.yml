@@ -3,10 +3,12 @@ on:
   push:
     paths:
       - 'explorer/**'
+      - 'patches/**'
       - '.github/workflows/explorer-browser.yml'
   pull_request:
     paths:
       - 'explorer/**'
+      - 'patches/**'
       - '.github/workflows/explorer-browser.yml'
   workflow_dispatch:
 permissions:
@@ -26,3 +28,104 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Execute browser regression
         run: node explorer/browser-smoke.cjs
+
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Build patched validator
+        run: |
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP/sdk"
+          git apply --check "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          git apply "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          cd simapp
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/simd" ./simd
+      - name: Install browser
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0
+          npx playwright install --with-deps chromium
+      - name: Verify live private validator in Chromium
+        run: |
+          set -euo pipefail
+          umask 077
+          W=$(mktemp -d "$RUNNER_TEMP/explorer.XXXXXX")
+          H="$W/node"
+          B="$RUNNER_TEMP/simd"
+          node_pid=
+          web_pid=
+          cleanup() {
+            for p in "$node_pid" "$web_pid"; do
+              if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; fi
+            done
+            rm -rf "$W"
+          }
+          trap cleanup EXIT
+          "$B" init explorer-ci --chain-id hotx-dev-1 --home "$H" >/dev/null 2>&1
+          G="$H/config/genesis.json"
+          jq '.app_state.staking.params.bond_denom="uhotx" | .app_state.mint.params.mint_denom="uhotx" | .app_state.mint.params.inflation_min="0.000000000000000000" | .app_state.mint.params.inflation_max="0.000000000000000000" | .app_state.mint.minter.inflation="0.000000000000000000" | .app_state.crisis.constant_fee.denom="uhotx"' "$G" > "$G.tmp"
+          mv "$G.tmp" "$G"
+          sed -i 's/^cors_allowed_origins = .*/cors_allowed_origins = ["http:\/\/127.0.0.1:8765"]/' "$H/config/config.toml"
+          for k in validator recipient; do
+            "$B" keys add "$k" --keyring-backend test --home "$H" >/dev/null 2>&1
+          done
+          V=$("$B" keys show validator -a --keyring-backend test --home "$H")
+          R=$("$B" keys show recipient -a --keyring-backend test --home "$H")
+          "$B" genesis add-genesis-account "$V" 2000000000uhotx --home "$H"
+          "$B" genesis add-genesis-account "$R" 1000uhotx --home "$H"
+          "$B" genesis gentx validator 1000000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" >/dev/null 2>&1
+          "$B" genesis collect-gentxs --home "$H" >/dev/null
+          "$B" genesis validate-genesis --home "$H"
+          "$B" start --home "$H" --minimum-gas-prices 0uhotx --rpc.laddr tcp://127.0.0.1:26657 --p2p.laddr tcp://127.0.0.1:26656 > "$W/node.log" 2>&1 &
+          node_pid=$!
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory explorer > "$W/web.log" 2>&1 &
+          web_pid=$!
+          for i in $(seq 1 90); do
+            if curl -fsS --max-time 2 http://127.0.0.1:26657/status 2>/dev/null | jq -e '.result.node_info.network=="hotx-dev-1" and (.result.sync_info.latest_block_height|tonumber)>=2' >/dev/null; then break; fi
+            kill -0 "$node_pid"
+            sleep 1
+          done
+          "$B" tx bank send validator "$R" 12345uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --gas 200000 --fees 0uhotx -o json > "$W/tx.json"
+          hash=$(jq -er 'select((.code|tonumber)==0) | .txhash' "$W/tx.json")
+          for i in $(seq 1 45); do
+            if "$B" query tx "$hash" --home "$H" -o json > "$W/receipt.json" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          height=$(jq -er '(.tx_response // .) | select((.code|tonumber)==0) | .height' "$W/receipt.json")
+          HOTX_TEST_HEIGHT="$height" node <<'JS'
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          (async()=>{
+            const rpc='http://127.0.0.1:26657';
+            const height=process.env.HOTX_TEST_HEIGHT;
+            const get=async p=>{const r=await fetch(rpc+p);assert.ok(r.ok);const j=await r.json();assert.ok(j.result);return j.result;};
+            const expected=await get('/block?height='+height);
+            assert.ok(expected.block.data.txs.length>0);
+            const browser=await chromium.launch({headless:true});
+            try {
+              const page=await browser.newPage();
+              await page.goto('http://127.0.0.1:8765/');
+              await page.locator('#rpc').fill(rpc);
+              await page.locator('#load').click();
+              await page.waitForFunction(()=>document.querySelector('#out').textContent.includes('"chain"'));
+              const status=JSON.parse(await page.locator('#out').textContent());
+              assert.equal(status.chain,'hotx-dev-1');
+              const statusBlock=await get('/block?height='+status.height);
+              assert.equal(status.hash,statusBlock.block_id.hash);
+              await page.locator('#height').fill(height);
+              await page.locator('#block').click();
+              await page.waitForFunction(()=>document.querySelector('#out').textContent.includes('"transactions"'));
+              const actual=JSON.parse(await page.locator('#out').textContent());
+              assert.deepEqual(actual,{chain:expected.block.header.chain_id,height:expected.block.header.height,time:expected.block.header.time,hash:expected.block_id.hash,app_hash:expected.block.header.app_hash,transactions:expected.block.data.txs.length});
+              console.log('PASS live explorer status, block identity and committed transaction count');
+            } finally {await browser.close();}
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          JS
