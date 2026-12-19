@@ -7,6 +7,7 @@ on:
       - 'patches/**'
       - 'economics/**'
       - 'wallet/**'
+      - 'tests/android-runtime.sh'
       - 'explorer/**'
 permissions:
   contents: read
