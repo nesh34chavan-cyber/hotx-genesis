@@ -1,0 +1,28 @@
+name: Explorer Chromium regression
+on:
+  push:
+    paths:
+      - 'explorer/**'
+      - '.github/workflows/explorer-browser.yml'
+  pull_request:
+    paths:
+      - 'explorer/**'
+      - '.github/workflows/explorer-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Install pinned browser library
+        run: npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.0
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Execute browser regression
+        run: node explorer/browser-smoke.cjs
