@@ -81,4 +81,4 @@ jobs:
           api-level: 34
           arch: x86_64
           target: default
-          script: adb push "$RUNNER_TEMP/simd-android-x86_64" /data/local/tmp/hotx-simd && adb shell 'chmod 700 /data/local/tmp/hotx-simd && /data/local/tmp/hotx-simd version && /data/local/tmp/hotx-simd keys --help && /data/local/tmp/hotx-simd tx --help'
+          script: adb push "$RUNNER_TEMP/simd-android-x86_64" /data/local/tmp/hotx-simd && adb shell 'chmod 700 /data/local/tmp/hotx-simd && mkdir -p /data/local/tmp/hotx-home && chmod 700 /data/local/tmp/hotx-home && export HOME=/data/local/tmp/hotx-home && /data/local/tmp/hotx-simd --home "$HOME" version && /data/local/tmp/hotx-simd --home "$HOME" keys --help && /data/local/tmp/hotx-simd --home "$HOME" tx --help'
