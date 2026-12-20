@@ -1,0 +1,39 @@
+name: Android ARM64 build
+on:
+  push:
+    paths:
+      - 'patches/**'
+      - '.github/workflows/android-arm64.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Build Android-targeted patched CLI
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP/sdk"
+          git apply --check "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          git apply "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          cd simapp
+          mkdir -p "$RUNNER_TEMP/android"
+          GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/android/hotx" ./simd
+          go version -m "$RUNNER_TEMP/android/hotx" | tee "$RUNNER_TEMP/android/build-info.txt"
+          grep -q 'GOOS=android' "$RUNNER_TEMP/android/build-info.txt"
+          grep -q 'GOARCH=arm64' "$RUNNER_TEMP/android/build-info.txt"
+          cd "$RUNNER_TEMP/android"
+          sha256sum hotx > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-android-arm64-experimental
+          path: ${{ runner.temp }}/android/
+          retention-days: 3
