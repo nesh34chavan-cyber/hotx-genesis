@@ -1,4 +1,5 @@
 import {readFileSync} from 'node:fs';
+import {webcrypto,createHash} from 'node:crypto';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -6,8 +7,8 @@ const source=readFileSync(new URL('./index.html',import.meta.url),'utf8').match(
 const status={node_info:{network:'hotx-dev-1'},sync_info:{latest_block_height:'7',latest_block_hash:'abc',catching_up:false}};
 const block={block:{header:{chain_id:'hotx-dev-1',height:'7',time:'2026-12-17',app_hash:'def'},data:{txs:[]}},block_id:{hash:'abc'}};
 function harness(url='https://example.test',height='',responses=[{result:status},{result:block}]){
- const nodes={rpc:{value:url},height:{value:height},out:{},load:{},block:{}},calls=[];
- vm.runInNewContext(source,{document:{getElementById:id=>nodes[id]},URL,AbortSignal,fetch:async(u,opts)=>{calls.push({url:String(u),opts});return {ok:true,json:async()=>responses.shift()}}});
+ const nodes={rpc:{value:url},height:{value:height},out:{},load:{},block:{},txhash:{value:''},txlookup:{}},calls=[];
+ vm.runInNewContext(source,{document:{getElementById:id=>nodes[id]},URL,AbortSignal,crypto:webcrypto,atob,fetch:async(u,opts)=>{calls.push({url:String(u),opts});return {ok:true,json:async()=>responses.shift()}}});
  return {nodes,calls};
 }
 test('status uses safe fetch options',async()=>{const {nodes,calls}=harness();await nodes.load.onclick();assert.equal(JSON.parse(nodes.out.textContent).height,'7');assert.equal(calls[0].opts.credentials,'omit');assert.equal(calls[0].opts.redirect,'error');});
@@ -23,3 +24,24 @@ test('local HTTP RPC allowed but remote HTTP blocked',async()=>{for(const url of
 
 test('latest block hash must agree with status at the same height',async()=>{const bad={...block,block_id:{hash:'wrong'}};const {nodes}=harness(undefined,'',[{result:status},{result:bad}]);await nodes.block.onclick();assert.match(nodes.out.textContent,/Unexpected block identity/);});
 test('latest block with malformed height is rejected',async()=>{const bad={...block,block:{...block.block,header:{...block.block.header,height:'0'}}};const {nodes}=harness(undefined,'',[{result:status},{result:bad}]);await nodes.block.onclick();assert.match(nodes.out.textContent,/Unexpected block identity/);});
+
+const txBytes=Buffer.from('private fixture');
+const txHash=createHash('sha256').update(txBytes).digest('hex').toUpperCase();
+const tx={hash:txHash,height:'7',index:0,tx_result:{code:0},tx:txBytes.toString('base64')};
+const txBlock={...block,block:{...block.block,data:{txs:[tx.tx]}}};
+test('transaction lookup reconciles bytes and execution status',async()=>{
+ for(const code of [0,7]){
+  const {nodes,calls}=harness(undefined,'',[{result:status},{result:{...tx,tx_result:{code}}},{result:txBlock}]);
+  nodes.txhash.value='0x'+txHash.toLowerCase();await nodes.txlookup.onclick();
+  const result=JSON.parse(nodes.out.textContent);assert.equal(result.hash,txHash);assert.equal(result.code,code);assert.equal(result.execution,code===0?'success':'failed');
+  assert.equal(calls[1].url,'https://example.test/tx?hash=0x'+txHash);
+ }
+});
+test('invalid transaction hash makes no RPC requests',async()=>{
+ const {nodes,calls}=harness();nodes.txhash.value='invalid';await nodes.txlookup.onclick();assert.equal(calls.length,0);assert.match(nodes.out.textContent,/Invalid transaction hash/);
+});
+test('transaction bytes must match block and requested digest',async()=>{
+ for(const [t,b,error] of [[tx,block,/not reconciled/],[{...tx,tx:'YQ=='},{...txBlock,block:{...txBlock.block,data:{txs:['YQ==']}}},/digest mismatch/]]){
+  const {nodes}=harness(undefined,'',[{result:status},{result:t},{result:b}]);nodes.txhash.value=txHash;await nodes.txlookup.onclick();assert.match(nodes.out.textContent,error);
+ }
+});
