@@ -79,6 +79,19 @@ jobs:
           done
           V=$("$B" keys show validator -a --keyring-backend test --home "$H")
           R=$("$B" keys show recipient -a --keyring-backend test --home "$H")
+          # Disposable encrypted wallet, separate from validator keys.
+          WH="$W/wallet"
+          mkdir -m 700 "$WH"
+          wallet_password=$(openssl rand -hex 32)
+          wallet_input() { printf '%s\n' "$wallet_password" "$wallet_password" "$wallet_password"; }
+          wallet_input | "$B" keys add local-wallet --keyring-backend file --home "$WH" > "$W/wallet-create.log" 2>&1
+          A=$(wallet_input | "$B" keys show local-wallet -a --keyring-backend file --home "$WH" 2>"$W/wallet-show.log")
+          test -n "$A"
+          test -d "$WH/keyring-file"
+          if printf 'incorrect-password\nincorrect-password\nincorrect-password\n' | "$B" keys show local-wallet -a --keyring-backend file --home "$WH" > "$W/wrong-password.log" 2>&1; then
+            echo 'Encrypted wallet unexpectedly opened with wrong password'; exit 1
+          fi
+          "$B" genesis add-genesis-account "$A" 1000000uhotx --home "$H"
           "$B" genesis add-genesis-account "$V" 2000000000uhotx --home "$H"
           "$B" genesis add-genesis-account "$R" 1000uhotx --home "$H"
           "$B" genesis gentx validator 1000000000uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" >/dev/null 2>&1
@@ -93,7 +106,7 @@ jobs:
             kill -0 "$node_pid"
             sleep 1
           done
-          "$B" tx bank send validator "$R" 12345uhotx --chain-id hotx-dev-1 --keyring-backend test --home "$H" --yes --gas 200000 --fees 0uhotx -o json > "$W/tx.json"
+          wallet_input | "$B" tx bank send local-wallet "$R" 12345uhotx --chain-id hotx-dev-1 --keyring-backend file --home "$WH" --node tcp://127.0.0.1:26657 --yes --gas 200000 --fees 0uhotx -o json > "$W/tx.json"
           hash=$(jq -er 'select((.code|tonumber)==0) | .txhash' "$W/tx.json")
           for i in $(seq 1 45); do
             if "$B" query tx "$hash" --home "$H" -o json > "$W/receipt.json" 2>/dev/null; then break; fi
