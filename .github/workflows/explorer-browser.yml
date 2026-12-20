@@ -100,7 +100,7 @@ jobs:
             sleep 1
           done
           height=$(jq -er '(.tx_response // .) | select((.code|tonumber)==0) | .height' "$W/receipt.json")
-          HOTX_TEST_HEIGHT="$height" node <<'JS'
+          HOTX_TEST_HASH="$hash" HOTX_TEST_HEIGHT="$height" node <<'JS'
           const {chromium}=require('playwright');
           const assert=require('node:assert/strict');
           (async()=>{
@@ -125,6 +125,18 @@ jobs:
               await page.waitForFunction(()=>document.querySelector('#out').textContent.includes('"transactions"'));
               const actual=JSON.parse(await page.locator('#out').textContent());
               assert.deepEqual(actual,{chain:expected.block.header.chain_id,height:expected.block.header.height,time:expected.block.header.time,hash:expected.block_id.hash,app_hash:expected.block.header.app_hash,transactions:expected.block.data.txs.length});
+              const hash=process.env.HOTX_TEST_HASH.toUpperCase();
+              await page.locator('#txhash').fill(hash);
+              await page.locator('#txlookup').click();
+              await page.waitForFunction(()=>document.querySelector('#out').textContent.includes('"execution"')||document.querySelector('#out').textContent.startsWith('Transaction lookup failed'));
+              const output=await page.locator('#out').textContent();
+              assert.ok(output.startsWith('{'),output);
+              const receipt=JSON.parse(output);
+              assert.equal(receipt.hash,hash);
+              assert.equal(receipt.height,height);
+              assert.equal(receipt.execution,'success');
+              assert.equal(receipt.code,0);
+              console.log('PASS live signed transaction lookup');
               console.log('PASS live explorer status, block identity and committed transaction count');
             } finally {await browser.close();}
           })().catch(e=>{console.error(e);process.exitCode=1;});
