@@ -28,7 +28,11 @@ jobs:
           git apply "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
           cd simapp
           CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/simd-linux" ./simd
-          GOOS=android GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/simd-android-x86_64" ./simd
+          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+          test -n "$NDK"
+          CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android29-clang"
+          test -x "$CC"
+          GOOS=android GOARCH=amd64 CGO_ENABLED=1 CC="$CC" go build -trimpath -o "$RUNNER_TEMP/simd-android-x86_64" ./simd
           go clean -cache
       - name: Enable KVM
         run: |
