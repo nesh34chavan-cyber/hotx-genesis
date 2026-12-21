@@ -189,3 +189,21 @@ jq -e --arg sender "$A" --arg recipient "$R" '
   $messages[0].amount == [{"denom":"uhotx","amount":"12345"}]
 ' "$W/receipt.json" >/dev/null
 echo "PASS indexed transfer intent matches Android signer, recipient and amount"
+
+# Verify the encrypted wallet cannot sign with an incorrect password.
+adb shell 'sh -s' <<'ANDROID'
+set -eu
+D=/data/local/tmp/hotx-wallet-ci
+export HOME="$D"
+wrong=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+test "$wrong" != "$(cat "$D/password")"
+if { n=0; while [ "$n" -lt 12 ]; do printf '%s\n' "$wrong"; n=$((n+1)); done; } |
+  "$D/simd" tx sign "$D/unsigned.json" --from restored --chain-id hotx-android-ci-1 --node tcp://127.0.0.1:26657 --home "$D/recovery-b" --keyring-backend file --output-document "$D/wrong-password.json" >"$D/wrong.out" 2>"$D/wrong.err"; then
+  echo "FAIL incorrect password accepted"; exit 1
+fi
+test ! -s "$D/wrong-password.json"
+ANDROID
+test "$(balance "$A")" = 987655
+test "$(balance "$R")" = 13345
+test "$(supply)" = "$before_supply"
+echo "PASS incorrect wallet password cannot sign; balances and supply unchanged"
