@@ -218,3 +218,36 @@ test "$(balance "$A")" = 987655
 test "$(balance "$R")" = 13345
 test "$(supply)" = "$before_supply"
 echo "PASS modified Android signed transfer rejected; balances and supply unchanged"
+
+# Sign a new transaction at the current sequence, without broadcasting it.
+"$B" tx bank send "$A" "$R" 100uhotx --generate-only --chain-id "$CHAIN" --home "$H" --keyring-backend test --gas 200000 --fees 0uhotx > "$W/fresh-unsigned.json"
+adb push "$W/fresh-unsigned.json" "$D/fresh-unsigned.json" >/dev/null
+adb shell 'sh -s' <<'ANDROID'
+set -eu
+D=/data/local/tmp/hotx-wallet-ci
+export HOME="$D"
+pw=$(cat "$D/password")
+{ n=0; while [ "$n" -lt 12 ]; do printf '%s\n' "$pw"; n=$((n+1)); done; } |
+  "$D/simd" tx sign "$D/fresh-unsigned.json" --from restored --chain-id hotx-android-ci-1 --node tcp://127.0.0.1:26657 --home "$D/recovery-b" --keyring-backend file --output-document "$D/fresh-signed.json" 2>"$D/fresh-sign.err"
+ANDROID
+adb pull "$D/fresh-signed.json" "$W/fresh-signed.json" >/dev/null
+jq '.body.messages[0].amount[0].amount = "101"' "$W/fresh-signed.json" > "$W/fresh-tampered.json"
+"$B" tx broadcast "$W/fresh-tampered.json" --node "$RPC" --home "$H" -o json > "$W/fresh-rejected.json"
+jq -e '(.code|tonumber)!=0' "$W/fresh-rejected.json" >/dev/null
+test "$(balance "$A")" = 987655
+test "$(balance "$R")" = 13345
+test "$(supply)" = "$before_supply"
+# Positive control: the unmodified transaction at the same sequence must settle.
+"$B" tx broadcast "$W/fresh-signed.json" --node "$RPC" --home "$H" -o json > "$W/fresh-broadcast.json"
+fresh_hash=$(jq -er 'select((.code|tonumber)==0) | .txhash | select(test("^[A-Fa-f0-9]{64}$"))' "$W/fresh-broadcast.json")
+fresh_committed=0
+for i in $(seq 1 45); do
+  if "$B" query tx "$fresh_hash" --node "$RPC" --home "$H" -o json > "$W/fresh-receipt.json" 2>/dev/null; then fresh_committed=1; break; fi
+  sleep 1
+done
+test "$fresh_committed" -eq 1
+jq -e '(.tx_response // .) | (.code|tonumber)==0 and (.height|tonumber)>0' "$W/fresh-receipt.json" >/dev/null
+test "$(balance "$A")" = 987555
+test "$(balance "$R")" = 13445
+test "$(supply)" = "$before_supply"
+echo "PASS fresh-sequence tampering rejected and original signature settled"
