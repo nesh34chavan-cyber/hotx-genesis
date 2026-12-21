@@ -207,3 +207,14 @@ test "$(balance "$A")" = 987655
 test "$(balance "$R")" = 13345
 test "$(supply)" = "$before_supply"
 echo "PASS incorrect wallet password cannot sign; balances and supply unchanged"
+
+# Mutating the signed amount must not authorize a different transfer.
+jq '.body.messages[0].amount[0].amount = "12346"' "$W/signed.json" > "$W/tampered.json"
+jq -e '.body.messages[0].amount[0].amount == "12346"' "$W/tampered.json" >/dev/null
+"$B" tx broadcast "$W/tampered.json" --node "$RPC" --home "$H" -o json > "$W/tampered-result.json"
+jq -e '(.code|tonumber)!=0' "$W/tampered-result.json" >/dev/null
+sleep 6
+test "$(balance "$A")" = 987655
+test "$(balance "$R")" = 13345
+test "$(supply)" = "$before_supply"
+echo "PASS modified Android signed transfer rejected; balances and supply unchanged"
