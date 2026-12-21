@@ -1,0 +1,44 @@
+name: Android wallet integration
+on:
+  push:
+    paths:
+      - 'patches/**'
+      - 'tests/android-runtime.sh'
+      - '.github/workflows/android-wallet-integration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wallet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Build patched node and Android client
+        run: |
+          set -euo pipefail
+          bash -n tests/android-runtime.sh
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP/sdk"
+          git apply --check "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          git apply "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          cd simapp
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/simd-linux" ./simd
+          GOOS=android GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/simd-android-x86_64" ./simd
+          go clean -cache
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Android wallet recovery and signed settlement
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 29
+          arch: x86_64
+          disable-animations: true
+          script: bash tests/android-runtime.sh
