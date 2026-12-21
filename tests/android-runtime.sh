@@ -176,3 +176,16 @@ missing_status=$(curl -sS --max-time 10 -o "$W/explorer-missing.json" -w "%{http
 case "$missing_status" in 200|400|404|500) ;; *) echo "Unexpected missing transaction HTTP status: $missing_status"; exit 1 ;; esac
 jq -e '(.error != null) and (.result == null) and ((.error.data // .error.message // "") | tostring | test("not found"; "i"))' "$W/explorer-missing.json" >/dev/null
 echo "PASS explorer RPC transaction, block inclusion, commit and unknown transaction rejection"
+
+
+# Cross-check the indexed transaction payload against the signed transfer intent.
+jq -e --arg sender "$A" --arg recipient "$R" '
+  (.tx_response // .) as $receipt |
+  ($receipt.tx.body.messages // []) as $messages |
+  ($messages | length) == 1 and
+  $messages[0]["@type"] == "/cosmos.bank.v1beta1.MsgSend" and
+  $messages[0].from_address == $sender and
+  $messages[0].to_address == $recipient and
+  $messages[0].amount == [{"denom":"uhotx","amount":"12345"}]
+' "$W/receipt.json" >/dev/null
+echo "PASS indexed transfer intent matches Android signer, recipient and amount"
