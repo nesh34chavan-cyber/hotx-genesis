@@ -170,7 +170,9 @@ jq -e --arg hash "$block_hash" --arg height "$height" '
   (.error == null) and (.result.signed_header.commit.block_id.hash == $hash) and
   (.result.signed_header.header.height == $height)
 ' "$W/explorer-commit.json" >/dev/null
+echo "PASS explorer indexed transaction, block inclusion and commit consistency"
 missing_hash=$(printf '%064d' 0)
-curl -fsS --max-time 10 "$base/tx?hash=0x$missing_hash&prove=false" > "$W/explorer-missing.json"
-jq -e '.error != null and .result == null' "$W/explorer-missing.json" >/dev/null
+missing_status=$(curl -sS --max-time 10 -o "$W/explorer-missing.json" -w "%{http_code}" "$base/tx?hash=0x$missing_hash&prove=false")
+case "$missing_status" in 200|400|404|500) ;; *) echo "Unexpected missing transaction HTTP status: $missing_status"; exit 1 ;; esac
+jq -e '(.error != null) and (.result == null) and ((.error.data // .error.message // "") | tostring | test("not found"; "i"))' "$W/explorer-missing.json" >/dev/null
 echo "PASS explorer RPC transaction, block inclusion, commit and unknown transaction rejection"
