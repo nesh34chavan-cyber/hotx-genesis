@@ -145,3 +145,32 @@ test "$(balance "$A")" = 987655
 test "$(balance "$R")" = 13345
 test "$(supply)" = "$before_supply"
 echo "PASS Android signed replay rejected without duplicate credit; supply unchanged"
+
+# Explorer data-plane regression: independently reconcile indexed transaction,
+# containing block, and commit against the CLI receipt. No public RPC is used.
+height=$(jq -er '(.tx_response // .).height | tostring | select(test("^[1-9][0-9]*$"))' "$W/receipt.json")
+base=http://127.0.0.1:26657
+curl -fsS --max-time 10 "$base/tx?hash=0x$hash&prove=false" > "$W/explorer-tx.json"
+jq -e --arg hash "$hash" --arg height "$height" '
+  (.error == null) and (.result.hash == $hash) and
+  (.result.height == $height) and ((.result.tx_result.code // 0)|tonumber)==0
+' "$W/explorer-tx.json" >/dev/null
+curl -fsS --max-time 10 "$base/block?height=$height" > "$W/explorer-block.json"
+jq -e --arg chain "$CHAIN" --arg height "$height" '
+  (.error == null) and (.result.block.header.chain_id == $chain) and
+  (.result.block.header.height == $height)
+' "$W/explorer-block.json" >/dev/null
+tx_bytes=$(jq -er '.result.tx | select(type=="string" and length>0)' "$W/explorer-tx.json")
+jq -e --arg tx "$tx_bytes" '.result.block.data.txs | index($tx) != null' "$W/explorer-block.json" >/dev/null
+actual_hash=$(printf '%s' "$tx_bytes" | base64 -d | sha256sum | cut -d ' ' -f1 | tr '[:lower:]' '[:upper:]')
+test "$actual_hash" = "$hash"
+block_hash=$(jq -er '.result.block_id.hash | select(test("^[A-Fa-f0-9]{64}$"))' "$W/explorer-block.json")
+curl -fsS --max-time 10 "$base/commit?height=$height" > "$W/explorer-commit.json"
+jq -e --arg hash "$block_hash" --arg height "$height" '
+  (.error == null) and (.result.signed_header.commit.block_id.hash == $hash) and
+  (.result.signed_header.header.height == $height)
+' "$W/explorer-commit.json" >/dev/null
+missing_hash=$(printf '%064d' 0)
+curl -fsS --max-time 10 "$base/tx?hash=0x$missing_hash&prove=false" > "$W/explorer-missing.json"
+jq -e '.error != null and .result == null' "$W/explorer-missing.json" >/dev/null
+echo "PASS explorer RPC transaction, block inclusion, commit and unknown transaction rejection"
