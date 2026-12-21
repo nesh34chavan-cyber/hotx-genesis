@@ -1,0 +1,41 @@
+name: HOTX economic security regression
+on:
+  push:
+    paths:
+      - 'patches/**'
+      - '.github/workflows/economic-security.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  economic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Apply production reserve patch
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP/sdk"
+          git apply --check "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          git apply "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+      - name: Direct mint rejection
+        run: |
+          cd "$RUNNER_TEMP/sdk"
+          go test -count=1 -v ./x/bank/keeper -run '^TestHOTXMintRejected$'
+      - name: Reserve funding and exhaustion
+        run: |
+          cd "$RUNNER_TEMP/sdk"
+          go test -count=1 -v ./x/mint/keeper -run '^TestHOTX(ReserveFunding|RepeatedReserveExhaustion)$'
+      - name: Consolidated node build
+        run: |
+          cd "$RUNNER_TEMP/sdk/simapp"
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/simd" ./simd
+          "$RUNNER_TEMP/simd" version
+          "$RUNNER_TEMP/simd" tx gov --help
+          "$RUNNER_TEMP/simd" query staking --help
