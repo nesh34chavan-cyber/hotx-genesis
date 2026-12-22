@@ -9,6 +9,9 @@ on:
       - 'wallet/**'
       - 'tests/android-runtime.sh'
       - 'explorer/**'
+      - '.github/workflows/explorer-browser.yml'
+      - '.github/workflows/android-wallet-integration.yml'
+      - '.github/workflows/android-build.yml'
 permissions:
   contents: read
 jobs:
