@@ -113,6 +113,10 @@ jobs:
             sleep 1
           done
           height=$(jq -er '(.tx_response // .) | select((.code|tonumber)==0) | .height' "$W/receipt.json")
+          # Reconcile actual bank state before browser inspection; CheckTx alone is insufficient.
+          "$B" query bank balances "$A" --home "$H" -o json | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="987655")'
+          "$B" query bank balances "$R" --home "$H" -o json | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="13345")'
+          echo "PASS live explorer wallet debit and recipient credit"
           HOTX_TEST_HASH="$hash" HOTX_TEST_HEIGHT="$height" node <<'JS'
           const {chromium}=require('playwright');
           const assert=require('node:assert/strict');
