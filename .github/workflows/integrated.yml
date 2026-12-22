@@ -685,6 +685,13 @@ jobs:
             "$B" query bank balances "$sender" --node "$node" --home "$N/node$i/simd" --height "$recovered" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="8998765433")'
           done
           echo "PASS wallet transaction and balances persist after quorum recovery"
+          # Check exact native supply on all recovered validators, not only balances.
+          for i in 0 1 2 3; do
+            observed=$("$B" query bank total --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height "$recovered" -o json | jq -cer '.supply | sort_by(.denom)')
+            test "$observed" = "$supply"
+            test "$(printf '%s' "$observed" | jq -er '.[0].amount')" = "40000000000"
+          done
+          echo "PASS exact native supply conserved across all four recovered validators"
       - name: Package only after runtime regression passes
         run: |
           set -euo pipefail
