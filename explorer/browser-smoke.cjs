@@ -6,13 +6,14 @@ const path = require('node:path');
   const browser = await chromium.launch({headless:true});
   try {
     const page = await browser.newPage();
-    let chain = 'hotx-dev-1', blockHeight = '12', requests = [];
+    let chain = 'hotx-dev-1', blockHeight = '12', requests = [], txBytes = 'AA==', txCode = 0;
+    const hash = require('node:crypto').createHash('sha256').update(Buffer.from('AA==','base64')).digest('hex').toUpperCase();
     await page.route('https://rpc.example.test/**', async route => {
       const u = new URL(route.request().url());
       requests.push(u.pathname + u.search);
       const result = u.pathname === '/status'
         ? {node_info:{network:chain},sync_info:{latest_block_height:'12',latest_block_hash:'ABC',catching_up:false}}
-        : {block_id:{hash:'ABC'},block:{header:{chain_id:chain,height:blockHeight,time:'2026-01-01T00:00:00Z',app_hash:'DEF'},data:{txs:['AA==']}}};
+        : u.pathname === '/tx' ? {hash,height:'12',index:0,tx:txBytes,tx_result:{code:txCode}} : {block_id:{hash:'ABC'},block:{header:{chain_id:chain,height:blockHeight,time:'2026-01-01T00:00:00Z',app_hash:'DEF'},data:{txs:['AA==']}}};
       await route.fulfill({json:{result},headers:{'access-control-allow-origin':'*'}});
     });
     await page.goto(pathToFileURL(path.join(__dirname,'index.html')).href);
@@ -27,6 +28,16 @@ const path = require('node:path');
     await page.locator('#height').fill('12');
     await check('#block','"transactions": 1');
     assert.ok(requests.includes('/block?height=12'));
+    await page.locator('#txhash').fill(hash.toLowerCase());
+    await check('#txlookup','"execution": "success"');
+    assert.ok(requests.includes('/tx?hash=0x'+hash));
+    txCode=7;
+    await check('#txlookup','"execution": "failed"');
+    txCode=0; txBytes='AQ==';
+    await check('#txlookup','Transaction not reconciled with block');
+    txBytes='AA==';
+    await page.locator('#txhash').fill('invalid');
+    await check('#txlookup','Invalid transaction hash');
     blockHeight='13';
     await check('#block','Unexpected block identity');
     chain='wrong-chain';
