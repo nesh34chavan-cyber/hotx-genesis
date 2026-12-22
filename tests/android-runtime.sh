@@ -251,3 +251,13 @@ test "$(balance "$A")" = 987555
 test "$(balance "$R")" = 13445
 test "$(supply)" = "$before_supply"
 echo "PASS fresh-sequence tampering rejected and original signature settled"
+
+# Reconcile the second settled transfer independently through the explorer RPC.
+fresh_height=$(jq -er '(.tx_response // .).height | tostring | select(test("^[1-9][0-9]*$"))' "$W/fresh-receipt.json")
+curl -fsS --max-time 10 "$base/tx?hash=0x$fresh_hash&prove=false" > "$W/fresh-indexed.json"
+jq -e --arg hash "$fresh_hash" --arg height "$fresh_height" '(.error == null) and (.result.hash == $hash) and (.result.height == $height) and ((.result.tx_result.code // 0)|tonumber)==0' "$W/fresh-indexed.json" >/dev/null
+fresh_bytes=$(jq -er '.result.tx | select(type=="string" and length>0)' "$W/fresh-indexed.json")
+test "$(printf '%s' "$fresh_bytes" | base64 -d | sha256sum | cut -d ' ' -f1 | tr '[:lower:]' '[:upper:]')" = "$fresh_hash"
+curl -fsS --max-time 10 "$base/block?height=$fresh_height" > "$W/fresh-block.json"
+jq -e --arg tx "$fresh_bytes" --arg chain "$CHAIN" --arg height "$fresh_height" '(.error == null) and (.result.block.header.chain_id == $chain) and (.result.block.header.height == $height) and (.result.block.data.txs | index($tx) != null)' "$W/fresh-block.json" >/dev/null
+echo "PASS explorer independently reconciles second Android transfer"
