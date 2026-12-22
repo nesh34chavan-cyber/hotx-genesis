@@ -120,6 +120,23 @@ jobs:
           # Zero-fee transfer must conserve the total native denomination supply.
           "$B" query bank total --home "$H" -o json | jq -e 'any(.supply[]; .denom=="uhotx" and .amount=="2001001000")'
           echo "PASS live explorer native supply conservation"
+          # A fresh process must retain the committed ledger and transaction index.
+          kill "$node_pid"
+          wait "$node_pid" || true
+          node_pid=
+          "$B" start --home "$H" --minimum-gas-prices 0uhotx --rpc.laddr tcp://127.0.0.1:26657 --p2p.laddr tcp://127.0.0.1:26656 > "$W/restart.log" 2>&1 &
+          node_pid=$!
+          ready=0
+          for i in $(seq 1 90); do
+            if curl -fsS --max-time 2 http://127.0.0.1:26657/status 2>/dev/null | jq -e --arg h "$height" '.result.node_info.network=="hotx-dev-1" and (.result.sync_info.latest_block_height|tonumber)>($h|tonumber)' >/dev/null; then ready=1; break; fi
+            kill -0 "$node_pid"
+            sleep 1
+          done
+          test "$ready" = 1
+          "$B" query tx "$hash" --home "$H" -o json | jq -e --arg h "$height" '(.tx_response // .) | (.code|tonumber)==0 and (.height|tostring)==$h'
+          "$B" query bank balances "$A" --home "$H" -o json | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="987655")'
+          "$B" query bank balances "$R" --home "$H" -o json | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="13345")'
+          echo "PASS private validator restart preserves committed transaction and balances"
           HOTX_TEST_HASH="$hash" HOTX_TEST_HEIGHT="$height" node <<'JS'
           const {chromium}=require('playwright');
           const assert=require('node:assert/strict');
