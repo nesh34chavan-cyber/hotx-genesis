@@ -137,6 +137,8 @@ jobs:
           "$B" query bank balances "$A" --home "$H" -o json | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="987655")'
           "$B" query bank balances "$R" --home "$H" -o json | jq -e 'any(.balances[]; .denom=="uhotx" and .amount=="13345")'
           echo "PASS private validator restart preserves committed transaction and balances"
+          "$B" query bank total --home "$H" -o json | jq -e 'any(.supply[]; .denom=="uhotx" and .amount=="2001001000")'
+          echo "PASS native supply conservation after validator restart"
           HOTX_TEST_HASH="$hash" HOTX_TEST_HEIGHT="$height" node <<'JS'
           const {chromium}=require('playwright');
           const assert=require('node:assert/strict');
