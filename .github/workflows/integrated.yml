@@ -685,6 +685,12 @@ jobs:
             "$B" query bank balances "$sender" --node "$node" --home "$N/node$i/simd" --height "$recovered" -o json | jq -e '.balances[] | select(.denom=="uhotx" and .amount=="8998765433")'
           done
           echo "PASS wallet transaction and balances persist after quorum recovery"
+          # Explorer REST transaction lookup must agree with the committed CLI result.
+          for i in 0 1 2 3; do
+            curl -fsS "http://127.0.0.1:$((21317+i*10))/cosmos/tx/v1beta1/txs/$txhash" | jq -e --arg hash "$txhash" --argjson h "$committed" '.tx_response | (.txhash | ascii_upcase) == ($hash | ascii_upcase) and (.height | tonumber) == $h and (.code | tonumber) == 0'
+          done
+          echo "PASS explorer REST transaction identity after quorum recovery"
+
           # Check exact native supply on all recovered validators, not only balances.
           for i in 0 1 2 3; do
             observed=$("$B" query bank total --node "tcp://127.0.0.1:$((27657+i*10))" --home "$N/node$i/simd" --height "$recovered" -o json | jq -cer '.supply | sort_by(.denom)')
