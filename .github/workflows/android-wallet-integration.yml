@@ -2,6 +2,7 @@ name: Android wallet integration
 on:
   push:
     paths:
+      - 'wallet/**'
       - 'patches/**'
       - 'tests/android-runtime.sh'
       - '.github/workflows/android-wallet-integration.yml'
@@ -33,7 +34,17 @@ jobs:
           CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android29-clang"
           test -x "$CC"
           GOOS=android GOARCH=amd64 CGO_ENABLED=1 CC="$CC" go build -trimpath -o "$RUNNER_TEMP/simd-android-x86_64" ./simd
+          CC_ARM="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+          test -x "$CC_ARM"
+          GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$CC_ARM" go build -trimpath -o "$RUNNER_TEMP/simd-android-arm64" ./simd
+          readelf -h "$RUNNER_TEMP/simd-android-arm64" | grep -E 'Machine:.*AArch64'
           go clean -cache
+      - name: Upload Android ARM64 test binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotx-android-arm64-testnet
+          path: ${{ runner.temp }}/simd-android-arm64
+          if-no-files-found: error
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
