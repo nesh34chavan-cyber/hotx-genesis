@@ -261,3 +261,15 @@ test "$(printf '%s' "$fresh_bytes" | base64 -d | sha256sum | cut -d ' ' -f1 | tr
 curl -fsS --max-time 10 "$base/block?height=$fresh_height" > "$W/fresh-block.json"
 jq -e --arg tx "$fresh_bytes" --arg chain "$CHAIN" --arg height "$fresh_height" '(.error == null) and (.result.block.header.chain_id == $chain) and (.result.block.header.height == $height) and (.result.block.data.txs | index($tx) != null)' "$W/fresh-block.json" >/dev/null
 echo "PASS explorer independently reconciles second Android transfer"
+
+# Verify the second transfer's commit and decoded intent, not only inclusion.
+fresh_block_hash=$(jq -er '.result.block_id.hash | select(test("^[A-Fa-f0-9]{64}$"))' "$W/fresh-block.json")
+curl -fsS --max-time 10 "$base/commit?height=$fresh_height" > "$W/fresh-commit.json"
+jq -e --arg hash "$fresh_block_hash" --arg height "$fresh_height" '(.error == null) and (.result.signed_header.commit.block_id.hash == $hash) and (.result.signed_header.header.height == $height)' "$W/fresh-commit.json" >/dev/null
+jq -e --arg sender "$A" --arg recipient "$R" '
+  (.tx_response // .).tx.body.messages as $m |
+  ($m | length) == 1 and $m[0]["@type"] == "/cosmos.bank.v1beta1.MsgSend" and
+  $m[0].from_address == $sender and $m[0].to_address == $recipient and
+  $m[0].amount == [{"denom":"uhotx","amount":"100"}]
+' "$W/fresh-receipt.json" >/dev/null
+echo "PASS second Android transfer commit and decoded intent"
