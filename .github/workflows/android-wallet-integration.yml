@@ -38,12 +38,18 @@ jobs:
           test -x "$CC_ARM"
           GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$CC_ARM" go build -trimpath -o "$RUNNER_TEMP/simd-android-arm64" ./simd
           readelf -h "$RUNNER_TEMP/simd-android-arm64" | grep -E 'Machine:.*AArch64'
+          cd "$RUNNER_TEMP"
+          sha256sum simd-android-arm64 > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
           go clean -cache
       - name: Upload Android ARM64 test binary
         uses: actions/upload-artifact@v4
         with:
           name: hotx-android-arm64-testnet
-          path: ${{ runner.temp }}/simd-android-arm64
+          path: |
+            ${{ runner.temp }}/simd-android-arm64
+            ${{ runner.temp }}/SHA256SUMS
+            ${{ runner.temp }}/SOURCE_COMMIT
           if-no-files-found: error
       - name: Enable KVM
         run: |
