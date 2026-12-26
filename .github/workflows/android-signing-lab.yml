@@ -1,7 +1,7 @@
 name: HOTX offline transfer signing gate
 on:
   push:
-    paths: ['android-signing-lab/**', 'tests/signing-settlement.sh', 'tests/signing-metadata-test.sh', 'patches/**', '.github/workflows/android-signing-lab.yml']
+    paths: ['android-signing-lab/**', 'tests/signing-settlement.sh', 'wallet/hotx-history.sh', 'tests/signing-metadata-test.sh', 'patches/**', '.github/workflows/android-signing-lab.yml']
   workflow_dispatch:
 permissions:
   contents: read

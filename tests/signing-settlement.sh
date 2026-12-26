@@ -110,3 +110,17 @@ test "$(balance "$A")" = 9000
 test "$(balance "$R")" = 1100
 test "$(supply)" = 2000010100
 echo "PASS replay rejected; no duplicate balance change"
+
+# Assert history on both sides of the actual live transaction; no replay or funding.
+for side in sender recipient; do
+  if [ "$side" = sender ]; then address="$A"; direction=sent; else address="$R"; direction=received; fi
+  HOTX_BINARY="$B" bash "$GITHUB_WORKSPACE/wallet/hotx-history.sh" "$address" |
+  jq -e --arg hash "$TX" --arg d "$direction" --arg s "$A" --arg r "$R" '
+    .chain=="hotx-dev-1" and .truncated==false and
+    ([.transfers[]|select(.hash==$hash and .direction==$d and .amount=="1000" and
+      .sender==$s and .recipient==$r and .denom=="uhotx" and .code==0)]|length)==1' >/dev/null
+done
+test "$(balance "$A")" = 9000
+test "$(balance "$R")" = 1100
+test "$(supply)" = 2000010100
+echo "PASS live local wallet history, both directions, exact amount and unchanged supply"
