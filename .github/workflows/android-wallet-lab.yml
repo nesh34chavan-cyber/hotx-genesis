@@ -50,11 +50,24 @@ jobs:
           cd "$RUNNER_TEMP/sdk"
           git apply --check "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
           git apply "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
-          cd simapp
+          mkdir -p hotx-wallet-helper
+          cp "$GITHUB_WORKSPACE/android-wallet-lab/native/main.go" hotx-wallet-helper/main.go
+          # Prove the narrow helper's create/reopen/wrong-password contract on the Linux runner first.
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/hotx-key-helper-linux" ./hotx-wallet-helper
+          H=$(mktemp -d "$RUNNER_TEMP/hotx-helper.XXXXXX")
+          fixture_pw() { for n in $(seq 1 12); do printf '%s\n' HotxFixturePassword2026; done; }
+          wrong_pw() { for n in $(seq 1 12); do printf '%s\n' WrongFixturePassword; done; }
+          A=$(fixture_pw | "$RUNNER_TEMP/hotx-key-helper-linux" create "$H")
+          [[ "$A" =~ ^cosmos1[a-z0-9]{38}$ ]]
+          test "$(fixture_pw | "$RUNNER_TEMP/hotx-key-helper-linux" address "$H")" = "$A"
+          if wrong_pw | "$RUNNER_TEMP/hotx-key-helper-linux" address "$H" >/dev/null 2>&1; then
+            echo "FAIL incorrect helper password accepted"; exit 1
+          fi
+          echo "PASS narrow helper creation, address persistence and wrong-password rejection"
           NDK="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
           mkdir -p "$RUNNER_TEMP/native/arm64-v8a" "$RUNNER_TEMP/native/x86_64"
-          CC="$NDK/aarch64-linux-android24-clang" GOOS=android GOARCH=arm64 CGO_ENABLED=1 go build -trimpath -ldflags '-s -w' -o "$RUNNER_TEMP/native/arm64-v8a/libhotxkey.so" ./simd
-          CC="$NDK/x86_64-linux-android24-clang" GOOS=android GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -ldflags '-s -w' -o "$RUNNER_TEMP/native/x86_64/libhotxkey.so" ./simd
+          CC="$NDK/aarch64-linux-android24-clang" GOOS=android GOARCH=arm64 CGO_ENABLED=1 go build -trimpath -ldflags '-s -w' -o "$RUNNER_TEMP/native/arm64-v8a/libhotxkey.so" ./hotx-wallet-helper
+          CC="$NDK/x86_64-linux-android24-clang" GOOS=android GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -ldflags '-s -w' -o "$RUNNER_TEMP/native/x86_64/libhotxkey.so" ./hotx-wallet-helper
           readelf -h "$RUNNER_TEMP/native/arm64-v8a/libhotxkey.so" | grep -F 'AArch64'
           readelf -h "$RUNNER_TEMP/native/x86_64/libhotxkey.so" | grep -F 'X86-64'
           for abi in arm64-v8a x86_64; do

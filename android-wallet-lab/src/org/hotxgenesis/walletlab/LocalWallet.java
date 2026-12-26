@@ -14,7 +14,6 @@ import java.util.concurrent.TimeUnit;
 /** Offline disposable test key. No network, arbitrary CLI, recovery phrase or signing interface. */
 final class LocalWallet {
     private final File executable, home, cache;
-    private static final String NAME = "hotx-app-test";
     LocalWallet(Context context) {
         executable = new File(context.getApplicationInfo().nativeLibraryDir, "libhotxkey.so");
         home = new File(context.getNoBackupFilesDir(), "hotx-test-keyring");
@@ -28,13 +27,13 @@ final class LocalWallet {
     synchronized String create(char[] password) throws Exception {
         validate(password);
         if(home.exists() || !home.mkdir()) throw new IOException("Wallet already initialized or storage unavailable; do not overwrite it");
-        run(new String[]{"keys", "add", NAME, "--no-backup", "--output", "json"}, password, false);
+        run("create", password, false);
         return address(password);
     }
     synchronized String address(char[] password) throws Exception {
         validate(password);
         if(!initialized()) throw new IOException("Create a disposable wallet first");
-        String address = run(new String[]{"keys", "show", NAME, "-a"}, password, true).trim();
+        String address = run("address", password, true).trim();
         if(!address.matches("cosmos1[a-z0-9]{38}")) throw new IOException("Wallet address unavailable");
         return address;
     }
@@ -56,20 +55,19 @@ final class LocalWallet {
             if(text.contains("unknown flag"))return "unsupported CLI flag";
             if(text.contains("permission denied"))return "native permission denied";
             if(text.contains("no such file")||text.contains("not found"))return "local file or key unavailable";
-            if(text.contains("panic"))return "native runtime error";
+            if(text.contains("panic")){
+                for(String stage:new String[]{"validate","codec","open-keyring","new-mnemonic","read-key","public-address"})
+                    if(text.contains("stage "+stage))return "native runtime error at "+stage;
+                return "native runtime error";
+            }
             if(text.contains("password")||text.contains("passphrase"))return "keyring authentication";
             if(text.contains("keyring"))return "keyring error";
             return "native command error";
         } finally {Arrays.fill(response,(byte)0);}
     }
-    private String run(String[] operation,char[] password,boolean captureAddress) throws Exception {
+    private String run(String operation,char[] password,boolean captureAddress) throws Exception {
         if(!executable.isFile() || !executable.canExecute()) throw new IOException("Native wallet engine unavailable");
-        String[] command=new String[operation.length+5];
-        command[0]=executable.getAbsolutePath();
-        System.arraycopy(operation,0,command,1,operation.length);
-        int p=operation.length+1;
-        command[p++]="--home";command[p++]=home.getAbsolutePath();
-        command[p++]="--keyring-backend";command[p]="file";
+        String[] command={executable.getAbsolutePath(),operation,home.getAbsolutePath()};
         ProcessBuilder builder=new ProcessBuilder(command);
         builder.directory(home);
         builder.environment().put("HOME",home.getAbsolutePath());
