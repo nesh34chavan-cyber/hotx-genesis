@@ -1,0 +1,29 @@
+name: HOTX encrypted test recovery lab
+on:
+  push:
+    paths: ['android-recovery-lab/**', '.github/workflows/android-recovery-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixture-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Test isolated recovery against pinned SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP/sdk"
+          mkdir -p hotx-recovery-lab
+          cp "$GITHUB_WORKSPACE"/android-recovery-lab/*.go hotx-recovery-lab/
+          gofmt -w hotx-recovery-lab/*.go
+          CGO_ENABLED=0 go test -count=1 -v ./hotx-recovery-lab
