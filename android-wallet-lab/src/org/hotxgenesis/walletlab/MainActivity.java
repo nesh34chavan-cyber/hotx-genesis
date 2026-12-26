@@ -59,6 +59,9 @@ public final class MainActivity extends Activity {
            .setView(dialog).setNegativeButton("Cancel",null).setPositiveButton(make?"Create":"Unlock",null).create();
         d.setOnDismissListener(v->{first.getText().clear();second.getText().clear();});
         d.show();d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        first.requestFocus();
+        d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE |
+          WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             char[] p=copy(first),q=copy(second);
             try{

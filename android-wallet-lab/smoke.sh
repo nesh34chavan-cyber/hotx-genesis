@@ -6,7 +6,7 @@ pkg=org.hotxgenesis.walletlab
 pw=HotxFixturePassword2026
 adb shell wm size 1080x1920
 adb shell wm density 320
-adb install "$APK"
+adb install --no-incremental "$APK"
 adb shell am start -n "$pkg/.MainActivity"
 dump(){ adb shell uiautomator dump /sdcard/hotx-lab-ui.xml >/dev/null; adb shell cat /sdcard/hotx-lab-ui.xml; }
 expect(){
@@ -38,6 +38,8 @@ tap "Create test wallet"
 expect "Create disposable wallet"
 type "Test password" "$pw"
 type "Confirm test password" "$pw"
+adb shell input keyevent 4
+expect "Create disposable wallet"
 tap "Create"
 expect "Wallet address: cosmos1"
 A=$(public_address);test -n "$A"
@@ -47,11 +49,15 @@ expect "Local keyring present"
 tap "Read wallet address"
 expect "Unlock test wallet"
 type "Test password" WrongFixturePassword
+adb shell input keyevent 4
+expect "Unlock test wallet"
 tap "Unlock"
 expect "Wallet operation unavailable"
 tap "Read wallet address"
 expect "Unlock test wallet"
 type "Test password" "$pw"
+adb shell input keyevent 4
+expect "Unlock test wallet"
 tap "Unlock"
 expect "Wallet address: cosmos1"
 test "$A" = "$(public_address)"

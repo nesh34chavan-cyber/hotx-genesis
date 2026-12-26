@@ -49,6 +49,19 @@ final class LocalWallet {
             return kept.toByteArray();
         }
     }
+    // Never print raw native output or exceptions. Return only an allowlisted failure category.
+    private static String category(byte[] response) {
+        try {
+            String text = new String(response, StandardCharsets.UTF_8).toLowerCase(java.util.Locale.ROOT);
+            if(text.contains("unknown flag"))return "unsupported CLI flag";
+            if(text.contains("permission denied"))return "native permission denied";
+            if(text.contains("no such file")||text.contains("not found"))return "local file or key unavailable";
+            if(text.contains("panic"))return "native runtime error";
+            if(text.contains("password")||text.contains("passphrase"))return "keyring authentication";
+            if(text.contains("keyring"))return "keyring error";
+            return "native command error";
+        } finally {Arrays.fill(response,(byte)0);}
+    }
     private String run(String[] operation,char[] password,boolean captureAddress) throws Exception {
         if(!executable.isFile() || !executable.canExecute()) throw new IOException("Native wallet engine unavailable");
         String[] command=new String[operation.length+5];
@@ -61,10 +74,16 @@ final class LocalWallet {
         builder.directory(home);
         builder.environment().put("HOME",home.getAbsolutePath());
         builder.environment().put("TMPDIR",cache.getAbsolutePath());
-        builder.redirectError(new File("/dev/null"));
+        // Drain diagnostics privately and reduce them to an allowlisted category; never log raw stderr.
         if(!captureAddress) builder.redirectOutput(new File("/dev/null"));
-        Process process=builder.start();
+        Process process;
+        try {process=builder.start();}
+        catch(IOException e){throw new IOException("Native engine could not execute ("+e.getClass().getSimpleName()+")");}
+        String stage=captureAddress?"Address lookup":"Key creation";
         FutureTask<byte[]> reader=null;
+        FutureTask<byte[]> diagnostic=new FutureTask<>(()->readBounded(process.getErrorStream()));
+        Thread errorThread=new Thread(diagnostic,"wallet-private-diagnostic");
+        errorThread.setDaemon(true);errorThread.start();
         byte[] input=new byte[(password.length+1)*12];
         try {
             if(captureAddress) {
@@ -77,9 +96,14 @@ final class LocalWallet {
                 for(int j=0;j<password.length;j++)input[i*(password.length+1)+j]=(byte)password[j];
                 input[(i+1)*(password.length+1)-1]=(byte)'\n';
             }
+            // A native command can reject input and close stdin immediately. Inspect its exit code.
             try(OutputStream stdin=process.getOutputStream()){stdin.write(input);stdin.flush();}
-            if(!process.waitFor(30,TimeUnit.SECONDS))throw new IOException("Wallet operation timed out");
-            if(process.exitValue()!=0)throw new IOException("Wallet operation rejected (password or local keyring)");
+            catch(IOException ignored) { /* result determined by native exit status */ }
+            if(!process.waitFor(30,TimeUnit.SECONDS))throw new IOException(stage+" timed out");
+            String reason="native command error";
+            try {reason=category(diagnostic.get(3,TimeUnit.SECONDS));}
+            catch(Exception ignored) { /* no raw diagnostics */ }
+            if(process.exitValue()!=0)throw new IOException(stage+" rejected (exit "+process.exitValue()+": "+reason+")");
             if(!captureAddress)return "";
             byte[] response=reader.get(3,TimeUnit.SECONDS);
             try {return new String(response,StandardCharsets.UTF_8);}
@@ -88,6 +112,7 @@ final class LocalWallet {
             Arrays.fill(input,(byte)0);
             if(process.isAlive())process.destroyForcibly();
             if(reader!=null && !reader.isDone())reader.cancel(true);
+            if(!diagnostic.isDone())diagnostic.cancel(true);
         }
     }
 }
