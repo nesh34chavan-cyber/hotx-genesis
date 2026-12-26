@@ -285,3 +285,10 @@ test "$(balance "$A")" = 987555
 test "$(balance "$R")" = 13445
 test "$(supply)" = "$before_supply"
 echo "PASS explorer rejects future block and commit heights; balances and supply unchanged"
+
+# Re-query the first historical transfer after the second has settled.
+curl -fsS --max-time 10 "$base/tx?hash=0x$hash&prove=false" > "$W/historical-tx.json"
+jq -e --slurpfile original "$W/explorer-tx.json" '(.error == null) and (.result.hash == $original[0].result.hash) and (.result.height == $original[0].result.height) and (.result.tx == $original[0].result.tx) and (.result.tx_result == $original[0].result.tx_result)' "$W/historical-tx.json" >/dev/null
+curl -fsS --max-time 10 "$base/block?height=$height" > "$W/historical-block.json"
+jq -e --arg hash "$block_hash" --arg tx "$tx_bytes" '(.error == null) and (.result.block_id.hash == $hash) and (.result.block.data.txs | index($tx) != null)' "$W/historical-block.json" >/dev/null
+echo "PASS historical explorer transaction and block remain stable after subsequent settlement"
