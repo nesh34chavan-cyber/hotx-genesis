@@ -10,13 +10,13 @@ adb shell wm density 320
 adb install --no-incremental "$APK"
 adb install --no-incremental "$TEST_APK"
 RUNNER="$pkg.test/org.hotxgenesis.walletlab.WalletLabInstrumentation"
-R=$(adb shell am instrument -w -e phase create "$RUNNER")
+R=$(adb shell am instrument -w -r -e phase create "$RUNNER")
 printf '%s\n' "$R"
 grep -Fq 'INSTRUMENTATION_CODE: -1' <<<"$R"
 A=$(printf '%s\n' "$R" | sed -n 's/.*public_address=\(cosmos1[a-z0-9]*\).*/\1/p' | head -1)
 [[ "$A" =~ ^cosmos1[a-z0-9]{38}$ ]]
 adb shell am force-stop "$pkg"
-R=$(adb shell am instrument -w -e phase reopen -e expected "$A" "$RUNNER")
+R=$(adb shell am instrument -w -r -e phase reopen -e expected "$A" "$RUNNER")
 printf '%s\n' "$R"
 grep -Fq 'INSTRUMENTATION_CODE: -1' <<<"$R"
 echo "PASS native backend independently verified inside APK sandbox"
