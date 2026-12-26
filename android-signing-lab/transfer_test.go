@@ -1,6 +1,7 @@
 package signinglab
 
 import (
+	"bytes"
 	"bufio"
 	"strings"
 	"testing"
@@ -71,7 +72,11 @@ func TestDirectSignAndTamper(t *testing.T) {
 	pub, err := sender.GetPubKey()
 	if err != nil { t.Fatal("fixture public key unavailable") }
 	packed, err := codectypes.NewAnyWithValue(pub)
-	if err != nil || !proto.Equal(packed, a.SignerInfos[0].PublicKey) { t.Fatal("unexpected signer public key") }
+	actualKey := a.SignerInfos[0].PublicKey
+	// Compare serialized fields, not Any's in-memory cached unpacked interface.
+	if err != nil || actualKey == nil || packed.TypeUrl != actualKey.TypeUrl || !bytes.Equal(packed.Value, actualKey.Value) {
+		t.Fatal("unexpected signer public key wire encoding")
+	}
 	doc := tx.SignDoc{BodyBytes:x.BodyBytes,AuthInfoBytes:x.AuthInfoBytes,ChainId:chainID,AccountNumber:7}
 	if !pub.VerifySignature(marshal(t,&doc),x.Signatures[0]) { t.Fatal("signature invalid") }
 	t.Run("amount tampering",func(t *testing.T){
