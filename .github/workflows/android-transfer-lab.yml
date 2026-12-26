@@ -100,12 +100,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/sdk"
           export HOTX_VERIFY_SIGNED_HEX="$RUNNER_TEMP/transfer-signed.hex" HOTX_VERIFY_SENDER="$RUNNER_TEMP/transfer-sender.txt"
-          CGO_ENABLED=0 go test -count=1 -v -run '^TestVerifyAndroidSignedFixture
-        with:
-          name: hotx-offline-transfer-lab-apk
-          path: ${{ runner.temp }}/wallet-lab-apk/
-          if-no-files-found: error
- ./hotx-wallet-helper
+          CGO_ENABLED=0 go test -count=1 -v -run '^TestVerifyAndroidSignedFixture$' ./hotx-wallet-helper
       - uses: actions/upload-artifact@v4
         with:
           name: hotx-offline-transfer-lab-apk
