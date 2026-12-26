@@ -63,11 +63,18 @@ supply(){
 test "$(balance "$A")" = 10000
 test "$(balance "$R")" = 100
 test "$(supply)" = 2000010100
-account=$("$B" query auth account "$A" --node "$RPC" --home "$H" -o json | jq -ce --arg a "$A" '(.account // .) | select(.address==$a)')
-export HOTX_SIGN_CI_RECIPIENT="$R"
-export HOTX_SIGN_CI_ACCOUNT=$(jq -er '.account_number|tostring|select(test("^[0-9]+$"))' <<<"$account")
-export HOTX_SIGN_CI_SEQUENCE=$(jq -er '.sequence|tostring|select(test("^[0-9]+$"))' <<<"$account")
-export HOTX_SIGN_CI_TIMEOUT=$(( $(curl -fsS "$BASE/status" | jq -er '.result.sync_info.latest_block_height|tonumber') + 90 ))
+echo "PASS isolated node funded; supply and sender/recipient balances verified"
+# The Account endpoint returns an interface/Any. AccountInfo projects a concrete
+# BaseAccount, so account_number and sequence are not hidden in an Any wrapper.
+info=$("$B" query auth account-info "$A" --node "$RPC" --home "$H" -o json)
+printf '%s\n' "$info" | jq .
+account=$(jq -ce --arg a "$A" '(.info // .) | select(.address==$a) | {address,account_number:(.account_number // .accountNumber),sequence} | select((.account_number|tostring|test("^[0-9]+$")) and (.sequence|tostring|test("^[0-9]+$")))' <<<"$info")
+HOTX_SIGN_CI_ACCOUNT=$(jq -er '.account_number|tostring|select(test("^[0-9]+$"))' <<<"$account")
+HOTX_SIGN_CI_SEQUENCE=$(jq -er '.sequence|tostring|select(test("^[0-9]+$"))' <<<"$account")
+HOTX_SIGN_CI_RECIPIENT="$R"
+HOTX_SIGN_CI_TIMEOUT=$(( $(curl -fsS "$BASE/status" | jq -er '.result.sync_info.latest_block_height|tonumber') + 90 ))
+export HOTX_SIGN_CI_ACCOUNT HOTX_SIGN_CI_SEQUENCE HOTX_SIGN_CI_RECIPIENT HOTX_SIGN_CI_TIMEOUT
+echo "PASS concrete account metadata validated"
 CGO_ENABLED=0 go test -count=1 -v -run '^TestSignSettlementFixture$' ./hotx-signing-lab
 broadcast(){
   raw=$(od -An -v -tx1 "$1" | tr -d ' \n')
