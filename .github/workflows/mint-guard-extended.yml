@@ -1,0 +1,38 @@
+name: HOTX consolidated mint guard extended
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/mint-guard-extended.yml'
+      - 'tests/hotx_mint_guard_extra_test.go'
+      - 'patches/hotx-reserve-engine.patch'
+permissions:
+  contents: read
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Test exact consolidated mint guard and reserve engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP/sdk"
+          git apply --check "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          git apply "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          cp "$GITHUB_WORKSPACE/tests/hotx_mint_guard_extra_test.go" x/bank/keeper/
+          CGO_ENABLED=0 go test ./x/bank/keeper -run '^TestHOTX(MintRejected|MintGuardAdditionalInputs)$' -count=1 -v | tee "$RUNNER_TEMP/hotx-mint-guard.log"
+          grep -F -- '--- PASS: TestHOTXMintGuardAdditionalInputs (' "$RUNNER_TEMP/hotx-mint-guard.log"
+          for case in minimum_unit full_policy_supply maximum_int64 mixed_denominations distribution staking_bonded_pool unknown_module; do
+            grep -F -- "--- PASS: TestHOTXMintGuardAdditionalInputs/$case (" "$RUNNER_TEMP/hotx-mint-guard.log"
+          done
+          CGO_ENABLED=0 go test ./x/mint/keeper -run '^TestHOTX(ReserveFunding|RepeatedReserveExhaustion)$' -count=1 -v | tee "$RUNNER_TEMP/hotx-reserve-guard.log"
+          grep -F -- '--- PASS: TestHOTXRepeatedReserveExhaustion (' "$RUNNER_TEMP/hotx-reserve-guard.log"
