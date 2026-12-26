@@ -1,14 +1,14 @@
 name: HOTX offline transfer signing gate
 on:
   push:
-    paths: ['android-signing-lab/**', 'patches/**', '.github/workflows/android-signing-lab.yml']
+    paths: ['android-signing-lab/**', 'tests/signing-settlement.sh', 'patches/**', '.github/workflows/android-signing-lab.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   sign-fixtures:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
         with:
@@ -29,3 +29,9 @@ jobs:
           cp "$GITHUB_WORKSPACE"/android-signing-lab/*.go hotx-signing-lab/
           gofmt -w hotx-signing-lab/*.go
           CGO_ENABLED=0 go test -count=1 -v ./hotx-signing-lab
+      - name: Build isolated patched node
+        run: |
+          cd "$RUNNER_TEMP/sdk/simapp"
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/simd-signing-ci" ./simd
+      - name: Test exact narrow signer on private node
+        run: bash tests/signing-settlement.sh
