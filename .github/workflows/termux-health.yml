@@ -1,0 +1,17 @@
+name: HOTX private-testnet health contract
+on:
+  workflow_dispatch:
+  push:
+    paths: ['deploy/termux-health.sh', 'tests/termux-health-test.sh', '.github/workflows/termux-health.yml']
+permissions:
+  contents: read
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash -n deploy/termux-health.sh && bash -n tests/termux-health-test.sh
+      - run: bash tests/termux-health-test.sh
