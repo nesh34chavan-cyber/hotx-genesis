@@ -99,7 +99,12 @@ test "$(balance "$A")" = 9000
 test "$(balance "$R")" = 1100
 test "$(supply)" = 2000010100
 echo "PASS exact narrow signer transaction committed; both balances and supply reconciled"
-broadcast "$signed" | jq -e 'if .error then (.error|tostring|test("already|cache|sequence";"i")) else (.result.code|tonumber)>0 end' >/dev/null
+# A duplicate can be a JSON-RPC error served with HTTP 500. Preserve its body
+# and require an explicit duplicate/sequence rejection, not just failed HTTP.
+raw=$(od -An -v -tx1 "$signed" | tr -d ' \n')
+replay_status=$(curl -sS --max-time 15 -o "$W/replay.json" -w '%{http_code}' "$BASE/broadcast_tx_sync?tx=0x$raw")
+case "$replay_status" in 200|400|500) ;; *) echo "Unexpected replay HTTP status: $replay_status";exit 1;; esac
+jq -e 'if .error then (.error|tostring|test("already exists|cache|sequence";"i")) else (.result.code|tonumber)>0 end' "$W/replay.json" >/dev/null
 sleep 7
 test "$(balance "$A")" = 9000
 test "$(balance "$R")" = 1100
