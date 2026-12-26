@@ -273,3 +273,15 @@ jq -e --arg sender "$A" --arg recipient "$R" '
   $m[0].amount == [{"denom":"uhotx","amount":"100"}]
 ' "$W/fresh-receipt.json" >/dev/null
 echo "PASS second Android transfer commit and decoded intent"
+
+# A future block must not be presented as an existing committed block.
+future_height=$(( $(curl -fsS --max-time 10 "$base/status" | jq -er '.result.sync_info.latest_block_height | tonumber') + 10000 ))
+for endpoint in block commit; do
+  status=$(curl -sS --max-time 10 -o "$W/future-$endpoint.json" -w "%{http_code}" "$base/$endpoint?height=$future_height")
+  case "$status" in 200|400|404|500) ;; *) echo "Unexpected future height HTTP status: $status"; exit 1 ;; esac
+  jq -e '(.error != null) and (.result == null)' "$W/future-$endpoint.json" >/dev/null
+done
+test "$(balance "$A")" = 987555
+test "$(balance "$R")" = 13445
+test "$(supply)" = "$before_supply"
+echo "PASS explorer rejects future block and commit heights; balances and supply unchanged"
