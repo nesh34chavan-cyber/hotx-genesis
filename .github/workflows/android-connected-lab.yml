@@ -1,0 +1,32 @@
+name: HOTX connected private-wallet relay
+on:
+  push:
+    paths: ['android-connected-lab/**', 'android-signing-lab/transfer.go', 'patches/**', '.github/workflows/android-connected-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Test reviewed intent, local relay and pending receipt state
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP/sdk"
+          git apply --check "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          git apply "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          mkdir -p hotx-signing-lab hotx-connected-lab
+          cp "$GITHUB_WORKSPACE/android-signing-lab/transfer.go" hotx-signing-lab/transfer.go
+          cp "$GITHUB_WORKSPACE"/android-connected-lab/*.go hotx-connected-lab/
+          gofmt -w hotx-connected-lab/*.go
+          CGO_ENABLED=0 go test -count=1 -v ./hotx-connected-lab
