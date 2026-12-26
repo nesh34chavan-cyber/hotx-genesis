@@ -1,12 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 APK=${1:?APK path required}
+TEST_APK=${2:?CI instrumentation APK required}
 pkg=org.hotxgenesis.walletlab
 # Disposable CI password, not user data. Generated test keys never leave the emulator.
 pw=HotxFixturePassword2026
 adb shell wm size 1080x1920
 adb shell wm density 320
 adb install --no-incremental "$APK"
+adb install --no-incremental "$TEST_APK"
+RUNNER="$pkg.test/org.hotxgenesis.walletlab.WalletLabInstrumentation"
+R=$(adb shell am instrument -w -e phase create "$RUNNER")
+printf '%s\n' "$R"
+grep -Fq 'INSTRUMENTATION_CODE: -1' <<<"$R"
+A=$(printf '%s\n' "$R" | sed -n 's/.*public_address=\(cosmos1[a-z0-9]*\).*/\1/p' | head -1)
+[[ "$A" =~ ^cosmos1[a-z0-9]{38}$ ]]
+adb shell am force-stop "$pkg"
+R=$(adb shell am instrument -w -e phase reopen -e expected "$A" "$RUNNER")
+printf '%s\n' "$R"
+grep -Fq 'INSTRUMENTATION_CODE: -1' <<<"$R"
+echo "PASS native backend independently verified inside APK sandbox"
+# Clear only the emulator's disposable fixture before exercising real UI creation.
+adb shell pm clear "$pkg" | grep -Fq Success
 adb shell am start -n "$pkg/.MainActivity"
 dump(){ adb shell uiautomator dump /sdcard/hotx-lab-ui.xml >/dev/null; adb shell cat /sdcard/hotx-lab-ui.xml; }
 expect(){

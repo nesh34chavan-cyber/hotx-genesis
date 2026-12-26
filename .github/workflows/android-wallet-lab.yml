@@ -61,7 +61,7 @@ jobs:
             readelf -l "$RUNNER_TEMP/native/$abi/libhotxkey.so" | grep -F '/system/bin/linker64'
           done
       - name: Package and verify disposable offline APK
-        run: bash android-wallet-lab/build.sh "$RUNNER_TEMP/native" "$RUNNER_TEMP/wallet-lab-apk"
+        run: bash android-wallet-lab/build.sh "$RUNNER_TEMP/native" "$RUNNER_TEMP/wallet-lab-apk" "$RUNNER_TEMP/wallet-lab-ci.apk"
       - name: Enable emulator acceleration
         run: |
           test -c /dev/kvm
@@ -72,7 +72,7 @@ jobs:
           api-level: 34
           arch: x86_64
           target: default
-          script: bash android-wallet-lab/smoke.sh "$RUNNER_TEMP/wallet-lab-apk/hotx-offline-wallet-lab.apk"
+          script: bash android-wallet-lab/smoke.sh "$RUNNER_TEMP/wallet-lab-apk/hotx-offline-wallet-lab.apk" "$RUNNER_TEMP/wallet-lab-ci.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: hotx-offline-wallet-lab-apk
