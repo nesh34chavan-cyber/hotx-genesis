@@ -1,0 +1,31 @@
+name: HOTX offline transfer signing gate
+on:
+  push:
+    paths: ['android-signing-lab/**', 'patches/**', '.github/workflows/android-signing-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sign-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Verify restricted offline signing against pinned HOTX SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP/sdk"
+          git apply --check "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          git apply "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          mkdir -p hotx-signing-lab
+          cp "$GITHUB_WORKSPACE"/android-signing-lab/*.go hotx-signing-lab/
+          gofmt -w hotx-signing-lab/*.go
+          CGO_ENABLED=0 go test -count=1 -v ./hotx-signing-lab
