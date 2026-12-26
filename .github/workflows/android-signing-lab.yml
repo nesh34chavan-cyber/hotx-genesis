@@ -1,7 +1,7 @@
 name: HOTX offline transfer signing gate
 on:
   push:
-    paths: ['android-signing-lab/**', 'tests/signing-settlement.sh', 'patches/**', '.github/workflows/android-signing-lab.yml']
+    paths: ['android-signing-lab/**', 'tests/signing-settlement.sh', 'tests/signing-metadata-test.sh', 'patches/**', '.github/workflows/android-signing-lab.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,6 +17,8 @@ jobs:
         with:
           go-version: '1.23.x'
           cache: false
+      - name: Test AccountInfo metadata decoding
+        run: bash tests/signing-metadata-test.sh
       - name: Verify restricted offline signing against pinned HOTX SDK
         shell: bash
         run: |

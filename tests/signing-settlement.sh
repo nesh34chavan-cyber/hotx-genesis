@@ -68,7 +68,7 @@ echo "PASS isolated node funded; supply and sender/recipient balances verified"
 # BaseAccount, so account_number and sequence are not hidden in an Any wrapper.
 info=$("$B" query auth account-info "$A" --node "$RPC" --home "$H" -o json)
 printf '%s\n' "$info" | jq .
-account=$(jq -ce --arg a "$A" '(.info // .) | select(.address==$a) | {address,account_number:(.account_number // .accountNumber),sequence} | select((.account_number|tostring|test("^[0-9]+$")) and (.sequence|tostring|test("^[0-9]+$")))' <<<"$info")
+account=$(jq -ce --arg address "$A" -f "$GITHUB_WORKSPACE/android-signing-lab/account-info.jq" <<<"$info")
 HOTX_SIGN_CI_ACCOUNT=$(jq -er '.account_number|tostring|select(test("^[0-9]+$"))' <<<"$account")
 HOTX_SIGN_CI_SEQUENCE=$(jq -er '.sequence|tostring|select(test("^[0-9]+$"))' <<<"$account")
 HOTX_SIGN_CI_RECIPIENT="$R"
