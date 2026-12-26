@@ -1,0 +1,37 @@
+name: HOTX recovered-key live settlement
+on:
+  push:
+    paths: ['android-recovery-lab/**', 'android-connected-lab/**', 'android-signing-lab/**', 'recovery-settlement/**', 'tests/recovery-settlement.sh', 'wallet/hotx-history.sh', 'patches/**', '.github/workflows/recovery-settlement.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  recovered-settlement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Build pinned patched private node and test modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP/sdk"
+          git apply --check "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          git apply "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          mkdir -p hotx-signing-lab hotx-connected-lab hotx-recovery-lab hotx-recovery-settlement
+          cp "$GITHUB_WORKSPACE/android-signing-lab/transfer.go" hotx-signing-lab/
+          cp "$GITHUB_WORKSPACE/android-connected-lab/relay.go" hotx-connected-lab/
+          cp "$GITHUB_WORKSPACE/android-recovery-lab/recovery.go" hotx-recovery-lab/
+          cp "$GITHUB_WORKSPACE/recovery-settlement/recovery_settlement_test.go" hotx-recovery-settlement/
+          gofmt -w hotx-recovery-settlement/*.go
+          cd simapp
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/simd-recovery-ci" ./simd
+      - name: Test encrypted backup-only key on actual local patched node
+        run: bash tests/recovery-settlement.sh
