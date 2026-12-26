@@ -1,0 +1,80 @@
+name: HOTX offline Android wallet lab
+on:
+  push:
+    paths: ['android-wallet-lab/**', 'patches/**', '.github/workflows/android-wallet-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wallet-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Install Android SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$RUNNER_TEMP/android-sdk}}"
+          mkdir -p "$SDK_ROOT"
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            curl --fail --location --retry 3 https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/android-tools.zip"
+            unzip -q "$RUNNER_TEMP/android-tools.zip" -d "$RUNNER_TEMP/android-tools"
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            mv "$RUNNER_TEMP/android-tools/cmdline-tools" "$SDK_ROOT/cmdline-tools/hotx"
+            export PATH="$SDK_ROOT/cmdline-tools/hotx/bin:$PATH"
+            printf '%s\n' "$SDK_ROOT/cmdline-tools/hotx/bin" >> "$GITHUB_PATH"
+          fi
+          export ANDROID_HOME="$SDK_ROOT" ANDROID_SDK_ROOT="$SDK_ROOT"
+          set +o pipefail
+          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null
+          set -o pipefail
+          sdkmanager --sdk_root="$SDK_ROOT" 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools' 'ndk;27.2.12479018'
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$SDK_ROOT" "$SDK_ROOT" >> "$GITHUB_ENV"
+          printf '%s\n' "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+      - name: Build native offline key engine for both Android ABIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v0.50.13 https://github.com/cosmos/cosmos-sdk.git "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP/sdk"
+          git apply --check "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          git apply "$GITHUB_WORKSPACE/patches/hotx-reserve-engine.patch"
+          cd simapp
+          NDK="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p "$RUNNER_TEMP/native/arm64-v8a" "$RUNNER_TEMP/native/x86_64"
+          CC="$NDK/aarch64-linux-android24-clang" GOOS=android GOARCH=arm64 CGO_ENABLED=1 go build -trimpath -ldflags '-s -w' -o "$RUNNER_TEMP/native/arm64-v8a/libhotxkey.so" ./simd
+          CC="$NDK/x86_64-linux-android24-clang" GOOS=android GOARCH=amd64 CGO_ENABLED=1 go build -trimpath -ldflags '-s -w' -o "$RUNNER_TEMP/native/x86_64/libhotxkey.so" ./simd
+          readelf -h "$RUNNER_TEMP/native/arm64-v8a/libhotxkey.so" | grep -F 'AArch64'
+          readelf -h "$RUNNER_TEMP/native/x86_64/libhotxkey.so" | grep -F 'X86-64'
+          for abi in arm64-v8a x86_64; do
+            readelf -l "$RUNNER_TEMP/native/$abi/libhotxkey.so" | grep -F '/system/bin/linker64'
+          done
+      - name: Package and verify disposable offline APK
+        run: bash android-wallet-lab/build.sh "$RUNNER_TEMP/native" "$RUNNER_TEMP/wallet-lab-apk"
+      - name: Enable emulator acceleration
+        run: |
+          test -c /dev/kvm
+          sudo chmod 0666 /dev/kvm
+      - name: Test encrypted local wallet and restart
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          script: bash android-wallet-lab/smoke.sh "$RUNNER_TEMP/wallet-lab-apk/hotx-offline-wallet-lab.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-offline-wallet-lab-apk
+          path: ${{ runner.temp }}/wallet-lab-apk/
+          if-no-files-found: error
