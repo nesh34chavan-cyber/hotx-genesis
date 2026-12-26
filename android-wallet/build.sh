@@ -10,7 +10,7 @@ OUT=$(cd "$OUT" && pwd)
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/classes" "$W/dex"
-javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$JAR" -d "$W/classes" $(find src -name '*.java')
+javac -encoding UTF-8 --release 8 -classpath "$JAR" -d "$W/classes" $(find src -name '*.java')
 jar cf "$W/classes.jar" -C "$W/classes" .
 "$TOOLS/d8" --lib "$JAR" --min-api 26 --output "$W/dex" "$W/classes.jar"
 "$TOOLS/aapt" package -f -M AndroidManifest.xml -S res -I "$JAR" -F "$W/unsigned.apk"
