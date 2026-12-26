@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.hotxgenesis.transferlab.test">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+    <application android:label="HOTX Transfer CI Tests" android:allowBackup="false"/>
+    <instrumentation android:name="org.hotxgenesis.transferlab.WalletLabInstrumentation"
+        android:targetPackage="org.hotxgenesis.transferlab" android:functionalTest="true"/>
+</manifest>
