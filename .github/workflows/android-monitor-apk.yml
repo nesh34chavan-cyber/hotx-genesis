@@ -1,0 +1,39 @@
+name: HOTX Android monitor APK
+on:
+  push:
+    paths: ['android-wallet/**', '.github/workflows/android-monitor-apk.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK components
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Build and verify disposable test APK
+        run: bash android-wallet/build.sh "$RUNNER_TEMP/hotx-apk"
+      - name: Enable emulator acceleration
+        run: |
+          test -c /dev/kvm
+          sudo chmod 0666 /dev/kvm
+      - name: Emulator UI and RPC smoke
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          script: bash android-wallet/smoke.sh "$RUNNER_TEMP/hotx-apk/hotx-testnet-monitor.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotx-private-testnet-monitor-apk
+          path: ${{ runner.temp }}/hotx-apk/
+          if-no-files-found: error
