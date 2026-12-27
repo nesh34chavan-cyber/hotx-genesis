@@ -122,7 +122,7 @@ cp "$H/config/config.toml" "$W/original.toml"
 printf '\n# altered after initialization\n' >>"$H/config/config.toml"
 RC=0
 timeout 15s python3 deploy/staging_runtime.py start "$W/release" "$H" >"$W/altered.log" 2>&1 || RC=$?
-test "$RC" = 1
+test "$RC" = 78
 grep -F 'Staging seal mismatch' "$W/altered.log"
 mv "$W/original.toml" "$H/config/config.toml"
 assert_ports_free
@@ -132,7 +132,7 @@ wait_height 4
 assert_loopback
 RC=0
 timeout 15s python3 deploy/staging_runtime.py start "$W/release" "$H" >"$W/duplicate.log" 2>&1 || RC=$?
-test "$RC" = 1
+test "$RC" = 78
 grep -F 'Staging runtime already holds the lock' "$W/duplicate.log"
 echo "PASS duplicate staging runtime refused"
 rpc net_info | jq -e '.result.n_peers=="0"' >/dev/null
@@ -141,6 +141,8 @@ supply
 test "$(balance "$A")" = 1000000000
 test "$(balance "$R")" = 0
 echo "PASS one isolated staging validator and exact test supply"
+python3 deploy/staging_health.py "$W/release" "$H" --interval 6
+echo "PASS guarded host health audit"
 
 TX=$("$B" tx bank send staging-fixture "$R" 1000uhotx --home "$H" --node "$RPC" \
   --chain-id "$CHAIN" --keyring-backend test --gas 200000 --fees 0uhotx --broadcast-mode sync --yes -o json |
@@ -153,6 +155,11 @@ echo "PASS local settlement, receipt reconciliation and supply conservation"
 
 BEFORE=$(height)
 stop
+RC=0
+timeout 15s python3 deploy/staging_health.py "$W/release" "$H" --interval 6 >"$W/offline.log" 2>&1 || RC=$?
+test "$RC" = 1
+grep -F 'FAIL PRIVATE STAGING HEALTH:' "$W/offline.log"
+echo "PASS health gate rejects unavailable node"
 start
 wait_height "$((BEFORE+3))"
 assert_loopback
@@ -161,5 +168,6 @@ test "$(receipt "$TX")" = "$TX_HEIGHT"
 test "$(balance "$R")" = 1000
 test "$(balance "$A")" = 999999000
 supply
+python3 deploy/staging_health.py "$W/release" "$H" --interval 6
 echo "PASS private staging restart, block advancement and retained settlement"
 echo "PASS PRIVATE STAGING CI GATE — NOT A CLOUD DEPLOYMENT OR PUBLIC NETWORK"

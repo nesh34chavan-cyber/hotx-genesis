@@ -92,13 +92,79 @@ python3 deploy/staging_runtime.py start \
 ```
 
 This runs in the foreground; use Ctrl+C for a graceful stop. To resume, execute
-the same start command (not init). Session persistence, service supervision,
-and actual firewall/runtime health on the cloud host remain separate checks.
+the same start command (not init). Session persistence and actual service supervision/firewall behavior on the
+cloud host remain separate checks.
 Test block progress, exact supply, local settlement, restarts, and state
 preservation before any broader use. One staging validator is not a decentralized
 network. Independent operators, common approved genesis, distinct fresh keys,
 external security review and explicit public-testnet approval are separate
 future requirements.
+
+## 5. Optional user-service supervision (Linux host only)
+
+Only after the foreground gate passes on the actual authorized host, stop the
+foreground node gracefully before transferring ownership to systemd. The
+provided unit runs the same guarded launcher as the non-root operator. It
+limits failures to three starts in five minutes, does not restart an explicit
+configuration refusal (exit 78), and does not force-kill a validator on stop
+timeout. The timer runs a read-only audit; it does **not** restart the node,
+open listeners, send funds, or change config. Foreground mode and systemd mode
+must not be run simultaneously.
+
+Install only into the operator's user service directory on the cloud host
+after approval. Refuse overwriting existing units:
+
+```sh
+(
+set -eu
+cd ~/hotx-genesis
+D="$HOME/.config/systemd/user"
+mkdir -p "$D"
+for unit in hotx-private-staging.service hotx-private-health.service hotx-private-health.timer; do
+  test ! -e "$D/$unit" && test ! -L "$D/$unit" || exit 1
+done
+for unit in hotx-private-staging.service hotx-private-health.service hotx-private-health.timer; do
+  install -m 600 "deploy/systemd/$unit" "$D/$unit"
+done
+systemctl --user daemon-reload
+)
+```
+
+After explicit startup approval and confirming foreground runtime is stopped:
+
+```sh
+systemctl --user start hotx-private-staging.service
+systemctl --user status hotx-private-staging.service --no-pager
+# Wait for block progress, then test health.
+python3 ~/hotx-genesis/deploy/staging_health.py \
+  "$HOME/hotx-release-amd64" "$HOME/hotx-staging-01"
+```
+
+Only enable boot startup and periodic monitoring after actual host verification.
+
+```sh
+systemctl --user enable hotx-private-staging.service
+systemctl --user enable --now hotx-private-health.timer
+loginctl show-user "$USER" -p Linger
+```
+
+A user service does not guarantee execution after logout or reboot unless
+the user manager and lingering are configured appropriately; enabling linger
+is a separate host-administration decision. Check journal logs, timers,
+actual listening sockets, firewall and the first reboot. Do not run these
+systemd commands on Android. To stop monitoring and validator gracefully:
+
+```sh
+systemctl --user stop hotx-private-health.timer hotx-private-health.service
+systemctl --user stop hotx-private-staging.service
+```
+
+The health audit checks sealed inputs, the exact chain and validator identity,
+zero peers, one active validator, block advancement, and native supply. This
+is local reconciliation, not independent consensus proof. A failed audit
+requires operator diagnosis; do not reset state or keys. Unit syntax and the
+same foreground launcher/health path are CI tested, not actual systemd
+daemon start/stop, boot survival, or cloud firewall tests.
 
 ## CI staging rehearsal
 
@@ -106,7 +172,8 @@ The `HOTX Private Staging Gate` workflow downloads the pinned original AMD64
 artifact by ID, re-verifies the full archive and manifest, creates fresh test
 keys in a temporary private home through the same bootstrap script, checks
 wrong-binary and existing-home refusal, rejects altered sealed configuration
-and duplicate startup, and runs settlement and restart through the host launcher. The `deploy/staging_loopback.py` helper refuses an existing non-staging
+and duplicate startup, and runs settlement, restart, and read-only health audits
+through the host launcher. The `deploy/staging_loopback.py` helper refuses an existing non-staging
 chain or nonzero validator state and restricts all named listener settings
 before startup. The runtime gate checks the node's actual TCP and UDP listeners
 and single-validator/zero-peer topology. No cloud server, permanent hosting,

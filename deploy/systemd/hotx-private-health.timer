@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically audit the HOTX private staging validator
+
+[Timer]
+OnActiveSec=60s
+OnUnitActiveSec=5min
+AccuracySec=15s
+Unit=hotx-private-health.service
+
+[Install]
+WantedBy=timers.target

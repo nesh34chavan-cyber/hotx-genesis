@@ -144,7 +144,7 @@ def main():
         (seal if args.operation == "seal" else run)(args.release, args.home)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print("FAIL PRIVATE STAGING RUNTIME:", exc, file=sys.stderr)
-        return 1
+        return 78
     return 0
 
 

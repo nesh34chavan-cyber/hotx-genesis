@@ -1,0 +1,11 @@
+[Unit]
+Description=HOTX private staging read-only health check
+After=hotx-private-staging.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/hotx-genesis
+ExecStart=/usr/bin/python3 %h/hotx-genesis/deploy/staging_health.py %h/hotx-release-amd64 %h/hotx-staging-01
+TimeoutStartSec=90s
+NoNewPrivileges=yes
+UMask=0077

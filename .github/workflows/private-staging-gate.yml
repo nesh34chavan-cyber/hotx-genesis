@@ -8,6 +8,9 @@ on:
       - 'deploy/init_private_staging.sh'
       - 'deploy/staging_runtime.py'
       - 'deploy/test_staging_runtime.py'
+      - 'deploy/staging_health.py'
+      - 'deploy/test_staging_health.py'
+      - 'deploy/systemd/**'
       - 'deploy/staging_loopback.py'
       - 'deploy/test_staging_loopback.py'
 permissions:
@@ -35,6 +38,8 @@ jobs:
           python3 -m unittest discover -s deploy -p 'test_verify_staging_release.py'
           python3 -m unittest discover -s deploy -p 'test_staging_loopback.py'
           python3 -m unittest discover -s deploy -p 'test_staging_runtime.py'
+          python3 -m unittest discover -s deploy -p 'test_staging_health.py'
+          systemd-analyze verify deploy/systemd/hotx-private-staging.service deploy/systemd/hotx-private-health.service deploy/systemd/hotx-private-health.timer
           bash -n deploy/init_private_staging.sh
           bash -n tests/private-staging-gate.sh
           bash tests/private-staging-gate.sh "$RUNNER_TEMP/hotx-staging-candidate.zip"

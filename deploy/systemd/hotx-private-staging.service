@@ -1,0 +1,20 @@
+[Unit]
+Description=HOTX disposable private staging validator
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=exec
+WorkingDirectory=%h/hotx-genesis
+ExecStart=/usr/bin/python3 %h/hotx-genesis/deploy/staging_runtime.py start %h/hotx-release-amd64 %h/hotx-staging-01
+Restart=on-failure
+RestartPreventExitStatus=78
+RestartSec=15s
+TimeoutStopSec=60s
+KillSignal=SIGTERM
+SendSIGKILL=no
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
