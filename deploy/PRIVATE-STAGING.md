@@ -210,6 +210,75 @@ off-host storage, restore authorization, and prevention of double signing
 require a separate operator-controlled process. Resume the original intact
 home only via its guarded runtime after inspection.
 
+## 7. Private read-only RPC views via SSH (after host verification)
+
+The staging gateway is distinct from the Android explorer. It binds only
+127.0.0.1:18765, checks the sealed staging identity, and serves limited
+JSON summaries for status, block and transaction lookup. Requests cannot
+broadcast transactions or proxy arbitrary endpoints. Transaction lookup
+reconciles the hash and inclusion against the local RPC; it does not prove
+independent consensus. Do not open 18765 or raw blockchain ports in AWS.
+
+After the authorized host is running and healthy, start the gateway on that
+host (non-root, foreground):
+
+```sh
+cd ~/hotx-genesis
+python3 deploy/staging_rpc_gateway.py "$HOME/hotx-release-amd64" "$HOME/hotx-staging-01"
+```
+
+Alternatively, after stopping the foreground gateway, install and start
+the optional user service on the authorized Linux server. Do not overwrite
+an existing unit, and do not enable boot startup until actual host validation:
+
+```sh
+(
+set -eu
+cd ~/hotx-genesis
+D="$HOME/.config/systemd/user"
+mkdir -p "$D"
+test ! -e "$D/hotx-private-rpc.service" && test ! -L "$D/hotx-private-rpc.service"
+install -m 600 deploy/systemd/hotx-private-rpc.service "$D/"
+systemctl --user daemon-reload
+systemctl --user start hotx-private-rpc.service
+)
+```
+
+From Android Termux, after verifying the AWS host fingerprint via a trusted
+console and saving that identity in known_hosts, substitute the actual
+authorized server IP and OS user. Ubuntu example:
+
+```sh
+ssh -N -T -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes \
+  -i "$HOME/.ssh/hotx-aws-staging-01" \
+  -L 127.0.0.1:18765:127.0.0.1:18765 ubuntu@SERVER_IP
+```
+
+Keep this SSH connection running. On the same Android device open
+http://127.0.0.1:18765/status or http://127.0.0.1:18765/block in Chrome.
+The transaction endpoint accepts /tx?hash=0x followed by the full 64-digit
+hexadecimal hash. The SSH tunnel encrypts traffic to the remote host; the
+gateway itself does not authenticate other local processes. Do not publish
+the gateway or forward it to a public listener. Close the tunnel with Ctrl+C.
+Actual cloud SSH availability, key authentication, firewall and Android
+browser access remain unverified until the host is provisioned.
+
+## 8. Independent validator deployment gate (design only)
+
+Do not expand the single-validator staging chain by copying its private
+keys, node home, genesis or signing state to other machines. Prepare a
+separate fresh network with four independent operator-controlled hosts,
+distinct consensus and P2P keys generated locally, equal initial voting
+power, one reviewed common genesis with all four gentxs, and matching
+qualified release checksums. Use explicitly authorized private peer routes,
+restricted P2P firewall rules, and loopback RPC/API; maintain private access
+and separate operator credentials. Before public testnet approval, confirm
+full peer connectivity, matching block/app hashes, cross-node settlement,
+one-node outage progress, two-node outage halt, and state-preserving recovery.
+The existing patched four-validator CI quorum test was on one ephemeral
+runner; independent operators, real network latency and partitions, host
+security and operational availability still need real infrastructure.
+
 ## CI staging rehearsal
 
 The `HOTX Private Staging Gate` workflow downloads the pinned original AMD64

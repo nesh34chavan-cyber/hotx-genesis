@@ -12,9 +12,11 @@ CHAIN=hotx-staging-01
 RPC=tcp://127.0.0.1:27657
 BASE=http://127.0.0.1:27657
 PID=
+G_PID=
 cleanup(){
   rc=$?
   set +e
+  if [[ -n "$G_PID" ]]; then kill "$G_PID" 2>/dev/null; wait "$G_PID" 2>/dev/null; fi
   if [[ -n "$PID" ]]; then kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; fi
   if (( rc != 0 )) && [[ -f "$W/node.log" ]]; then tail -n 25 "$W/node.log"; fi
   rm -rf "$W"
@@ -152,6 +154,26 @@ test "$(balance "$R")" = 1000
 test "$(balance "$A")" = 999999000
 supply
 echo "PASS local settlement, receipt reconciliation and supply conservation"
+python3 deploy/staging_rpc_gateway.py "$W/release" "$H" >"$W/gateway.log" 2>&1 &
+G_PID=$!
+for n in $(seq 1 20); do
+  if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:18765/status >"$W/gateway-status.json"; then break; fi
+  kill -0 "$G_PID" || { cat "$W/gateway.log"; exit 1; }
+  sleep 1
+done
+jq -e '.chain=="hotx-staging-01" and .catching_up==false' "$W/gateway-status.json" >/dev/null
+curl --noproxy '*' -fsS --max-time 5 "http://127.0.0.1:18765/block?height=$TX_HEIGHT" |
+  jq -e --arg h "$TX_HEIGHT" '.chain=="hotx-staging-01" and .height==$h and .transactions>=1' >/dev/null
+curl --noproxy '*' -fsS --max-time 5 "http://127.0.0.1:18765/tx?hash=0x$TX" |
+  jq -e --arg tx "$TX" --arg h "$TX_HEIGHT" '.hash==$tx and .height==$h and .code==0 and .execution=="success"' >/dev/null
+test "$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18765/broadcast_tx_sync?tx=abc')" = 404
+test "$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' -X POST 'http://127.0.0.1:18765/status')" = 405
+test "$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' -H 'Host: other.invalid' 'http://127.0.0.1:18765/status')" = 403
+test "$(ss -H -ltnp | awk -v pid="$G_PID" 'index($0,"pid="pid","){print $4}')" = '127.0.0.1:18765'
+kill "$G_PID"
+wait "$G_PID" || true
+G_PID=
+echo "PASS live loopback-only private RPC views and transaction reconciliation"
 
 # Active validator backup must fail without creating a checkpoint.
 C="$W/hotx-checkpoint-settlement"
