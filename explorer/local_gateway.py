@@ -2,10 +2,13 @@
 """Loopback-only gateway for the committed HOTX explorer and local dev RPC."""
 import argparse
 import http.client
+import json
 import re
 import subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from wallet_view import WalletQueries, WalletError
 
 BIND = "127.0.0.1"
 MAX_RESPONSE = 8 * 1024 * 1024
@@ -14,14 +17,18 @@ READ_ONLY = re.compile(
 )
 
 
-def committed_explorer():
+def committed_page(path):
     repo = Path(__file__).resolve().parent.parent
     return subprocess.check_output(
-        ["git", "-C", str(repo), "show", "HEAD:explorer/index.html"]
+        ["git", "-C", str(repo), "show", f"HEAD:{path}"]
     )
 
 
-def create_gateway(page, port=8765, rpc_port=26657):
+def committed_explorer():
+    return committed_page("explorer/index.html")
+
+
+def create_gateway(page, port=8765, rpc_port=26657, dashboard=None, wallet_api=None):
     class Handler(BaseHTTPRequestHandler):
         def reply(self, code, mime, body):
             self.send_response(code)
@@ -49,6 +56,20 @@ def create_gateway(page, port=8765, rpc_port=26657):
                 return
             if self.path in ("/", "/index.html"):
                 self.reply(200, "text/html; charset=utf-8", page)
+                return
+            if self.path == "/dashboard" and dashboard is not None:
+                self.reply(200, "text/html; charset=utf-8", dashboard)
+                return
+            wallet_request = re.fullmatch(
+                r"/api/(balance|history)\?address=([a-z0-9]{1,90})", self.path
+            )
+            if wallet_request and wallet_api is not None:
+                try:
+                    result = wallet_api(*wallet_request.groups())
+                    code = 200
+                except WalletError as exc:
+                    result, code = {"error": str(exc)}, exc.status
+                self.reply(code, "application/json", json.dumps(result).encode("utf-8"))
                 return
             if not READ_ONLY.fullmatch(self.path):
                 self.send_error(404)
@@ -80,9 +101,15 @@ def main():
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error("port must be between 1024 and 65535")
-    with create_gateway(committed_explorer(), port=args.port) as server:
+    repo = Path(__file__).resolve().parent.parent
+    with create_gateway(
+        committed_explorer(), port=args.port,
+        dashboard=committed_page("explorer/dashboard.html"),
+        wallet_api=WalletQueries(repo)
+    ) as server:
         print("HOTX LOCAL EXPLORER ONLINE", flush=True)
         print(f"http://{BIND}:{server.server_port}", flush=True)
+        print(f"Dashboard V2: http://{BIND}:{server.server_port}/dashboard", flush=True)
         print("Local read-only prototype; not public RPC or consensus proof.", flush=True)
         try:
             server.serve_forever()

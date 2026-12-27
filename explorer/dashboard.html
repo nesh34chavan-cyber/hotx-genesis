@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HOTX Explorer</title>
+<style>
+:root{color-scheme:dark;--bg:#101114;--card:#191c23;--line:#30343d;--gold:#e8bc60;--muted:#a8afb9;--good:#6ed6a3;--error:#ff9c91}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f2f3f5;font:15px/1.5 system-ui,sans-serif}main{max-width:1020px;margin:auto;padding:24px 18px 52px}header{display:flex;align-items:center;justify-content:space-between;gap:12px}h1{font-size:32px;color:var(--gold);margin:0;letter-spacing:-1px}h2{font-size:19px;margin:0 0 12px}p{margin:0 0 12px;color:var(--muted)}a{color:var(--gold)}.subtitle{margin-top:4px}.panel{margin-top:18px;padding:18px;border:1px solid var(--line);border-radius:14px;background:var(--card)}.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:18px}.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0}.label,label{display:block;color:var(--muted);font-size:13px;margin-bottom:7px}.metric{font-size:20px;font-weight:650;overflow-wrap:anywhere}.gold{color:var(--gold)}.green{color:var(--good)}.error{color:var(--error)}.bar{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.bar input{flex:1 1 230px;min-width:0}button,input{font:inherit;border-radius:8px;padding:12px;border:1px solid var(--line)}input{width:100%;background:#101114;color:inherit}button{background:var(--gold);color:#171410;font-weight:650;cursor:pointer;white-space:nowrap}button:disabled{opacity:.55;cursor:wait}button.secondary{background:transparent;color:var(--gold)}.status{font-size:13px;color:var(--muted);margin:10px 0 0;overflow-wrap:anywhere}.status.error{color:var(--error)}.balance{margin:18px 0 0;padding:14px 0;border-top:1px solid var(--line)}.details{margin:13px 0 0;color:var(--muted);overflow-wrap:anywhere;white-space:pre-wrap;font:13px/1.6 ui-monospace,monospace}.transfer{padding:13px 0;border-top:1px solid var(--line)}.transfer-top{display:flex;align-items:center;justify-content:space-between;gap:8px}.transfer-details{color:var(--muted);font-size:12px;overflow-wrap:anywhere;margin-top:4px}.hashbutton{padding:5px 0;border:0;background:none;color:var(--gold);max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left;font-size:12px}footer{margin-top:20px;font-size:12px;color:var(--muted)}@media(max-width:500px){main{padding:17px 13px 36px}h1{font-size:28px}.stats{gap:6px}.stat{padding:10px}.metric{font-size:16px}.panel{padding:14px}.bar button{flex:1}.bar input{flex-basis:100%}}
+</style></head>
+<body><main>
+<header><div><h1>HOTX Explorer</h1><p class="subtitle">Local development testnet · Read only</p></div><button id="refresh" class="secondary">Refresh</button></header>
+<section class="stats" aria-label="Network overview">
+<div class="stat"><span class="label">Network</span><div id="chain" class="metric">—</div></div>
+<div class="stat"><span class="label">Latest block</span><div id="heightMetric" class="metric gold">—</div></div>
+<div class="stat"><span class="label">Node status</span><div id="sync" class="metric">—</div></div>
+</section>
+<p id="netStatus" class="status" role="status">Checking local RPC…</p>
+<section class="panel">
+<h2>Wallet lookup</h2>
+<label for="address">Public Cosmos address</label>
+<div class="bar"><input id="address" placeholder="cosmos1…" maxlength="45" autocapitalize="none" autocomplete="off" spellcheck="false"><button id="loadWallet">Search wallet</button></div>
+<div class="balance"><span class="label">Test balance</span><div id="balance" class="metric gold">—</div><p id="balanceStatus" class="status" role="status">Enter a public address.</p></div>
+<h2>Transfer history</h2>
+<p id="historyStatus" class="status" role="status">Not queried.</p>
+<div id="history"></div>
+</section>
+<section class="panel">
+<h2>Block lookup</h2><label for="blockHeight">Block height (blank for latest)</label>
+<div class="bar"><input id="blockHeight" inputmode="numeric" placeholder="Latest"><button id="blockBtn">Inspect block</button></div>
+<pre id="blockResult" class="details" aria-live="polite">No block selected.</pre>
+</section>
+<section class="panel">
+<h2>Transaction receipt</h2><label for="txHash">Transaction hash</label>
+<div class="bar"><input id="txHash" maxlength="66" placeholder="64-character hash" autocapitalize="none" spellcheck="false"><button id="txBtn">Verify receipt</button></div>
+<pre id="txResult" class="details" aria-live="polite">No transaction selected.</pre>
+</section>
+<footer>Local RPC reconciliation only. Not independent consensus proof or real-asset custody. History is bounded to indexed direct bank transfers. <a href="/">Open original explorer</a></footer>
+</main>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+const chain="hotx-dev-1";
+const heightPattern=/^[1-9][0-9]{0,14}$/;
+const hashPattern=/^[A-F0-9]{64}$/;
+const amountPattern=/^(0|[1-9][0-9]{0,77})$/;
+const addressPattern=/^cosmos1[a-z0-9]{38}$/;
+function status(id,text,error=false){const node=el(id);node.textContent=text;node.classList.toggle("error",error);}
+function integer(v){return typeof v==="string"&&heightPattern.test(v);}
+function digestHex(buf){return Array.from(new Uint8Array(buf),b=>b.toString(16).padStart(2,"0")).join("").toUpperCase();}
+async function get(path,timeout=12000){
+ const res=await fetch(path,{credentials:"omit",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(timeout)});
+ let data;try{data=await res.json();}catch{throw Error("Local HTTP "+res.status);}
+ if(!res.ok||data.error)throw Error(typeof data.error==="string"?data.error:"Local query failed ("+res.status+")");
+ return data;
+}
+async function rpc(path){const data=await get(path);if(!data.result)throw Error("Malformed RPC response");return data.result;}
+async function network(){const n=await rpc("/status");if(n.node_info?.network!==chain||!integer(n.sync_info?.latest_block_height)||typeof n.sync_info.catching_up!=="boolean")throw Error("Unexpected network identity");return n;}
+let refreshing=false;
+async function refresh(){
+ if(refreshing)return;refreshing=true;el("refresh").disabled=true;
+ try{const n=await network();el("chain").textContent=chain;
+ el("heightMetric").textContent=n.sync_info.latest_block_height;
+ el("sync").textContent=n.sync_info.catching_up?"Syncing":"Ready";el("sync").classList.toggle("green",!n.sync_info.catching_up);
+ status("netStatus","Updated "+new Date().toLocaleTimeString()+" · Local node");}
+ catch(e){el("chain").textContent="—";el("heightMetric").textContent="—";el("sync").textContent="Offline";el("sync").classList.remove("green");status("netStatus",e.message,true);}
+ finally{refreshing=false;el("refresh").disabled=false;}
+}
+el("refresh").onclick=refresh;refresh();setInterval(()=>{if(!document.hidden)refresh();},15000);
+function renderTransfers(rows){
+ const root=el("history");root.replaceChildren();
+ for(const row of rows){
+  const div=document.createElement("div");div.className="transfer";
+  const top=document.createElement("div");top.className="transfer-top";
+  const type=document.createElement("strong");type.textContent={sent:"Sent",received:"Received",self:"Self-transfer"}[row.direction]||"Transfer";
+  const amount=document.createElement("strong");amount.textContent=(row.direction==="sent"?"−":row.direction==="received"?"+":"")+row.amount+" uHOTX";amount.className=row.direction==="received"?"green":"gold";
+  top.append(type,amount);div.append(top);
+  const details=document.createElement("div");details.className="transfer-details";
+  details.textContent="Block "+row.height+" · "+(row.direction==="sent"?"To "+row.recipient:row.direction==="received"?"From "+row.sender:row.sender);
+  div.append(details);
+  const hash=document.createElement("button");hash.type="button";hash.className="hashbutton";hash.textContent=row.hash;
+  hash.onclick=()=>{el("txHash").value=row.hash;el("txHash").scrollIntoView({block:"center",behavior:"smooth"});inspectTx();};
+  div.append(hash);root.append(div);
+ }
+}
+el("loadWallet").onclick=async()=>{
+ const a=el("address").value.trim();
+ if(!addressPattern.test(a)){el("balance").textContent="—";el("history").replaceChildren();status("balanceStatus","Enter a valid Cosmos address.",true);status("historyStatus","Not queried.");return;}
+ el("loadWallet").disabled=true;el("address").disabled=true;el("balance").textContent="—";el("history").replaceChildren();
+ status("balanceStatus","Reading local balance…");status("historyStatus","Waiting for balance query…");
+ try{const b=await get("/api/balance?address="+a,25000);
+  if(b.chain!==chain||b.address!==a||b.denom!=="uhotx"||!amountPattern.test(b.amount)||!integer(b.height))throw Error("Unexpected balance response");
+  el("balance").textContent=b.amount+" uHOTX";status("balanceStatus","Local bank query · block "+b.height);
+ }catch(e){status("balanceStatus",e.message,true);}
+ status("historyStatus","Checking indexed transfers and reconciling blocks…");
+ try{const h=await get("/api/history?address="+a,160000);
+  if(h.chain!==chain||h.address!==a||!integer(h.snapshot_height)||!Array.isArray(h.transfers)||typeof h.truncated!=="boolean")throw Error("Unexpected history response");
+  for(const r of h.transfers){if(!hashPattern.test(r.hash)||!integer(r.height)||!amountPattern.test(r.amount)||!["sent","received","self"].includes(r.direction)||r.denom!=="uhotx")throw Error("Malformed transfer");}
+  renderTransfers(h.transfers);
+  status("historyStatus",h.transfers.length+" matching transfer(s) · snapshot "+h.snapshot_height+(h.truncated?" · Limited: more indexed candidates exist.":" · Up to 25 indexed candidates per direction.")+" Not full chain history.");
+ }catch(e){el("history").replaceChildren();status("historyStatus",e.message,true);}
+ finally{el("loadWallet").disabled=false;el("address").disabled=false;}
+};
+el("blockBtn").onclick=async()=>{
+ const h=el("blockHeight").value.trim();el("blockBtn").disabled=true;status("blockResult","Checking block…");
+ try{if(h&&!integer(h))throw Error("Invalid block height");await network();
+ const b=await rpc("/block"+(h?"?height="+h:""));const x=b.block?.header;
+ if(!x||x.chain_id!==chain||!integer(x.height)||(h&&x.height!==h)||!hashPattern.test(b.block_id?.hash))throw Error("Unexpected block identity");
+ status("blockResult",JSON.stringify({chain:x.chain_id,height:x.height,time:x.time,hash:b.block_id.hash,app_hash:x.app_hash,transactions:(b.block.data?.txs||[]).length},null,2));}
+ catch(e){status("blockResult",e.message,true);}finally{el("blockBtn").disabled=false;}
+};
+async function inspectTx(){
+ if(el("txBtn").disabled)return;
+ const hash=el("txHash").value.trim().replace(/^0x/i,"").toUpperCase();el("txBtn").disabled=true;status("txResult","Reconciling receipt with local block…");
+ try{if(!hashPattern.test(hash))throw Error("Invalid transaction hash");await network();
+ const t=await rpc("/tx?hash=0x"+hash);
+ if(t.hash!==hash||!integer(t.height)||!Number.isSafeInteger(t.index)||t.index<0||!Number.isInteger(t.tx_result?.code)||typeof t.tx!=="string")throw Error("Unexpected transaction identity");
+ const b=await rpc("/block?height="+t.height);
+ if(b.block?.header?.chain_id!==chain||b.block.header.height!==t.height||b.block.data?.txs?.[t.index]!==t.tx)throw Error("Transaction not reconciled with block");
+ const bytes=Uint8Array.from(atob(t.tx),c=>c.charCodeAt(0));
+ if(digestHex(await crypto.subtle.digest("SHA-256",bytes))!==hash)throw Error("Transaction digest mismatch");
+ status("txResult",JSON.stringify({hash,height:t.height,index:t.index,execution:t.tx_result.code===0?"success":"failed",code:t.tx_result.code,verification:"Local RPC block reconciliation; not independent consensus proof"},null,2));}
+ catch(e){status("txResult",e.message,true);}finally{el("txBtn").disabled=false;}
+}
+el("txBtn").onclick=inspectTx;
+</script></body></html>
