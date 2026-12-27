@@ -106,3 +106,14 @@ restarts and state preservation. One staging validator is not a decentralized
 network. Independent operators, common approved genesis, distinct fresh keys,
 external security review and explicit public-testnet approval are separate
 future requirements.
+
+## CI staging rehearsal
+
+The `HOTX Private Staging Gate` workflow downloads the pinned original AMD64
+artifact by ID, re-verifies the full archive and manifest, creates fresh test
+keys in a temporary private home, and runs the staging settlement and restart
+checks. The `deploy/staging_loopback.py` helper refuses an existing non-staging
+chain or nonzero validator state and restricts all named listener settings
+before startup. The runtime gate checks the node's actual TCP and UDP listeners
+and single-validator/zero-peer topology. No cloud server, permanent hosting,
+public testnet or production key material is created by this CI rehearsal.

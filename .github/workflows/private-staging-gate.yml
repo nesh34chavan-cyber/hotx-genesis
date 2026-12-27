@@ -1,0 +1,35 @@
+name: HOTX Private Staging Gate
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/private-staging-gate.yml'
+      - 'tests/private-staging-gate.sh'
+      - 'deploy/staging_loopback.py'
+      - 'deploy/test_staging_loopback.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  private-staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Download pinned development ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl --fail --silent --show-error --location --retry 2 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/nesh34chavan-cyber/hotx-genesis/actions/artifacts/17971129598/zip \
+            -o "$RUNNER_TEMP/hotx-staging-candidate.zip"
+      - name: Verify archive and execute isolated runtime gate
+        run: |
+          python3 -m unittest discover -s deploy -p 'test_verify_staging_release.py'
+          python3 -m unittest discover -s deploy -p 'test_staging_loopback.py'
+          bash -n tests/private-staging-gate.sh
+          bash tests/private-staging-gate.sh "$RUNNER_TEMP/hotx-staging-candidate.zip"
