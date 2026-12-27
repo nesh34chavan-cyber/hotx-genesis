@@ -10,6 +10,8 @@ on:
       - 'deploy/test_staging_runtime.py'
       - 'deploy/staging_health.py'
       - 'deploy/test_staging_health.py'
+      - 'deploy/staging_checkpoint.py'
+      - 'deploy/test_staging_checkpoint.py'
       - 'deploy/systemd/**'
       - 'deploy/staging_loopback.py'
       - 'deploy/test_staging_loopback.py'
@@ -39,6 +41,7 @@ jobs:
           python3 -m unittest discover -s deploy -p 'test_staging_loopback.py'
           python3 -m unittest discover -s deploy -p 'test_staging_runtime.py'
           python3 -m unittest discover -s deploy -p 'test_staging_health.py'
+          python3 -m unittest discover -s deploy -p 'test_staging_checkpoint.py'
           systemd-analyze verify deploy/systemd/hotx-private-staging.service deploy/systemd/hotx-private-health.service deploy/systemd/hotx-private-health.timer
           bash -n deploy/init_private_staging.sh
           bash -n tests/private-staging-gate.sh

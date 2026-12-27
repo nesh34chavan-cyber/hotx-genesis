@@ -153,6 +153,15 @@ test "$(balance "$A")" = 999999000
 supply
 echo "PASS local settlement, receipt reconciliation and supply conservation"
 
+# Active validator backup must fail without creating a checkpoint.
+C="$W/hotx-checkpoint-settlement"
+I="$W/hotx-inspect-settlement"
+RC=0
+timeout 15s python3 deploy/staging_checkpoint.py create "$W/release" "$H" "$C" >"$W/live-checkpoint.log" 2>&1 || RC=$?
+test "$RC" = 1
+grep -F 'Stop the guarded validator' "$W/live-checkpoint.log"
+test ! -e "$C"
+echo "PASS active validator checkpoint refused"
 BEFORE=$(height)
 stop
 RC=0
@@ -160,6 +169,26 @@ timeout 15s python3 deploy/staging_health.py "$W/release" "$H" --interval 6 >"$W
 test "$RC" = 1
 grep -F 'FAIL PRIVATE STAGING HEALTH:' "$W/offline.log"
 echo "PASS health gate rejects unavailable node"
+python3 deploy/staging_checkpoint.py create "$W/release" "$H" "$C"
+python3 deploy/staging_checkpoint.py verify "$C"
+python3 deploy/staging_checkpoint.py inspect-copy "$C" "$I"
+test ! -e "$I/config/priv_validator_key.json"
+test ! -e "$I/config/node_key.json"
+test ! -e "$I/data/priv_validator_state.json"
+test ! -e "$I/keyring-test"
+test ! -e "$I/.hotx-private-staging-seal.json"
+# Export application state on an inspection copy, never the original home.
+"$B" export --home "$I" >"$W/inspection-export.json" 2>"$W/inspection-export.log" || { tail -n 20 "$W/inspection-export.log"; exit 1; }
+jq -e --arg sender "$A" --arg recipient "$R" '
+  .app_state.bank as $bank |
+  any($bank.supply[]; .denom=="uhotx" and .amount=="2000000000") and
+  any($bank.balances[]; .address==$sender and any(.coins[]; .denom=="uhotx" and .amount=="999999000")) and
+  any($bank.balances[]; .address==$recipient and any(.coins[]; .denom=="uhotx" and .amount=="1000"))
+' "$W/inspection-export.json" >/dev/null
+test ! -e "$I/config/priv_validator_key.json"
+test ! -e "$I/data/priv_validator_state.json"
+python3 deploy/staging_checkpoint.py verify "$C"
+echo "PASS cold checkpoint inspection exported exact settled balances and supply without signing material"
 start
 wait_height "$((BEFORE+3))"
 assert_loopback

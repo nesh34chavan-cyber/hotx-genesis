@@ -166,6 +166,50 @@ requires operator diagnosis; do not reset state or keys. Unit syntax and the
 same foreground launcher/health path are CI tested, not actual systemd
 daemon start/stop, boot survival, or cloud firewall tests.
 
+## 6. Cold data checkpoint and non-signing inspection
+
+After the actual private staging gate passes, stop the health timer/service
+and validator gracefully, confirm it exited (no remaining process and no
+listeners on 27656/27657), and prevent other starts during maintenance.
+Do not bypass the guarded launcher. Only then, with explicit approval, create
+a new local private checkpoint directory:
+
+```sh
+cd ~/hotx-genesis
+C="$HOME/hotx-checkpoint-$(date -u +%Y%m%dT%H%M%SZ)"
+python3 deploy/staging_checkpoint.py create \
+  "$HOME/hotx-release-amd64" "$HOME/hotx-staging-01" "$C"
+python3 deploy/staging_checkpoint.py verify "$C"
+```
+
+The checkpoint copies the qualified staging genesis/configuration and selected
+LevelDB data directories. It checks the existing runtime lock, ports, source
+inventory, and file hashes; it does not stop/start the process itself.
+The manifest is a local integrity record, not a signed attestation or proof
+of independent consensus. An interrupted or incomplete checkpoint must
+not be accepted. It contains no private validator/node keys, keyring, signing
+state or consensus WAL. Keep it private; no automatic remote upload or paid
+storage service is configured.
+
+Create a separate non-signing inspection copy using an unused destination.
+The pinned binary can export application state from this copy without starting
+the node (test-only). Verify the original checkpoint again after inspection.
+
+```sh
+I="$HOME/hotx-inspect-$(date -u +%Y%m%dT%H%M%SZ)"
+python3 deploy/staging_checkpoint.py inspect-copy "$C" "$I"
+(umask 077; set -C; "$HOME/hotx-release-amd64/hotxd" export --home "$I" >"$I/application-export.json")
+python3 deploy/staging_checkpoint.py verify "$C"
+```
+
+Do not start a validator in the inspection directory, copy a validator key
+to it, replace the original node home, or reset signing state. The checkpoint
+is an archival data/inspection mechanism, **not full validator disaster
+recovery**. Safe recovery of signing identity and last-signed state, secure
+off-host storage, restore authorization, and prevention of double signing
+require a separate operator-controlled process. Resume the original intact
+home only via its guarded runtime after inspection.
+
 ## CI staging rehearsal
 
 The `HOTX Private Staging Gate` workflow downloads the pinned original AMD64
