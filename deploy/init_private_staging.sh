@@ -48,6 +48,8 @@ mv "$G.tmp" "$G"
 "$B" genesis validate-genesis --home "$H" >/dev/null 2>&1
 python3 "$ROOT/deploy/staging_loopback.py" "$H"
 jq -e '.chain_id=="hotx-staging-01"' "$G" >/dev/null
+chmod 700 "$H/config" "$H/data"
+python3 "$ROOT/deploy/staging_runtime.py" seal "$RELEASE" "$H"
 sha256sum "$G"
 printf 'PASS PRIVATE STAGING GENESIS PREPARATION — NODE NOT STARTED\n'
 printf 'Disposable fixture-only home: %s\n' "$H"

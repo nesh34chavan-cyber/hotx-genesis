@@ -56,8 +56,7 @@ assert_loopback(){
 }
 start(){
   assert_ports_free
-  "$B" start --home "$H" --minimum-gas-prices 0uhotx \
-    --rpc.laddr "$RPC" --p2p.laddr tcp://127.0.0.1:27656 >>"$W/node.log" 2>&1 &
+  python3 "$ROOT/deploy/staging_runtime.py" start "$W/release" "$H" >>"$W/node.log" 2>&1 &
   PID=$!
 }
 stop(){ kill "$PID"; wait "$PID" || true; PID=; }
@@ -118,9 +117,24 @@ jq -e '(.height|tostring)=="0"' "$H/data/priv_validator_state.json" >/dev/null
 assert_ports_free
 echo "PASS host bootstrap refuses wrong binary and existing home without starting or altering validator"
 GENESIS=$(sha256sum "$G" | cut -d ' ' -f1)
+# A syntactically valid edit still invalidates the sealed configuration.
+cp "$H/config/config.toml" "$W/original.toml"
+printf '\n# altered after initialization\n' >>"$H/config/config.toml"
+RC=0
+timeout 15s python3 deploy/staging_runtime.py start "$W/release" "$H" >"$W/altered.log" 2>&1 || RC=$?
+test "$RC" = 1
+grep -F 'Staging seal mismatch' "$W/altered.log"
+mv "$W/original.toml" "$H/config/config.toml"
+assert_ports_free
+echo "PASS altered sealed configuration rejected without starting node"
 start
 wait_height 4
 assert_loopback
+RC=0
+timeout 15s python3 deploy/staging_runtime.py start "$W/release" "$H" >"$W/duplicate.log" 2>&1 || RC=$?
+test "$RC" = 1
+grep -F 'Staging runtime already holds the lock' "$W/duplicate.log"
+echo "PASS duplicate staging runtime refused"
 rpc net_info | jq -e '.result.n_peers=="0"' >/dev/null
 rpc validators | jq -e '(.result.total|tonumber)==1 and (.result.validators|length)==1' >/dev/null
 supply
