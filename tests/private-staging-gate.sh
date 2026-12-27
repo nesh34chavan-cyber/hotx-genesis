@@ -6,7 +6,7 @@ test "${GITHUB_ACTIONS:-}" = true
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ARCHIVE=${1:?verified CI artifact ZIP required}
 W=$(mktemp -d "$RUNNER_TEMP/hotx-private-staging.XXXXXX")
-H="$W/node"
+H="$W/hotx-staging-01"
 B="$W/release/hotxd"
 CHAIN=hotx-staging-01
 RPC=tcp://127.0.0.1:27657
@@ -97,26 +97,26 @@ from deploy.verify_staging_release import verify
 manifest = verify(sys.argv[1], extract=sys.argv[2])
 print("PASS exact qualified AMD64 binary", manifest["binary_sha256"])
 PY
-"$B" version
-"$B" init staging-01 --chain-id "$CHAIN" --home "$H" >/dev/null 2>&1
-"$B" keys add staging-fixture --home "$H" --keyring-backend test >/dev/null 2>&1
-"$B" keys add recipient-fixture --home "$H" --keyring-backend test >/dev/null 2>&1
+# Exercise the exact host bootstrap, including refusal paths.
+mkdir "$W/unqualified"
+printf 'not the qualified binary\n' >"$W/unqualified/hotxd"
+chmod 700 "$W/unqualified/hotxd"
+if bash deploy/init_private_staging.sh --prepare "$W/unqualified" "$H"; then
+  echo "Unexpected acceptance of wrong binary"; exit 1
+fi
+test ! -e "$H"
+bash deploy/init_private_staging.sh --prepare "$W/release" "$H"
+G="$H/config/genesis.json"
 A=$("$B" keys show staging-fixture -a --home "$H" --keyring-backend test)
 R=$("$B" keys show recipient-fixture -a --home "$H" --keyring-backend test)
-G="$H/config/genesis.json"
-jq '.app_state.staking.params.bond_denom="uhotx" |
-    .app_state.mint.params.mint_denom="uhotx" |
-    .app_state.mint.params.inflation_min="0.000000000000000000" |
-    .app_state.mint.params.inflation_max="0.000000000000000000" |
-    .app_state.mint.minter.inflation="0.000000000000000000" |
-    .app_state.crisis.constant_fee.denom="uhotx"' "$G" >"$G.tmp"
-mv "$G.tmp" "$G"
-"$B" genesis add-genesis-account "$A" 2000000000uhotx --home "$H" >/dev/null
-"$B" genesis gentx staging-fixture 1000000000uhotx --chain-id "$CHAIN" \
-  --keyring-backend test --home "$H" >/dev/null 2>&1
-"$B" genesis collect-gentxs --home "$H" >/dev/null 2>&1
-"$B" genesis validate-genesis --home "$H" >/dev/null 2>&1
-python3 deploy/staging_loopback.py "$H"
+BEFORE_INIT=$(sha256sum "$G" "$H/config/priv_validator_key.json" "$H/data/priv_validator_state.json")
+if bash deploy/init_private_staging.sh --prepare "$W/release" "$H"; then
+  echo "Unexpected acceptance of existing home"; exit 1
+fi
+test "$(sha256sum "$G" "$H/config/priv_validator_key.json" "$H/data/priv_validator_state.json")" = "$BEFORE_INIT"
+jq -e '(.height|tostring)=="0"' "$H/data/priv_validator_state.json" >/dev/null
+assert_ports_free
+echo "PASS host bootstrap refuses wrong binary and existing home without starting or altering validator"
 GENESIS=$(sha256sum "$G" | cut -d ' ' -f1)
 start
 wait_height 4

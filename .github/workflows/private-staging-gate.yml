@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/private-staging-gate.yml'
       - 'tests/private-staging-gate.sh'
+      - 'deploy/init_private_staging.sh'
       - 'deploy/staging_loopback.py'
       - 'deploy/test_staging_loopback.py'
 permissions:
@@ -31,5 +32,6 @@ jobs:
         run: |
           python3 -m unittest discover -s deploy -p 'test_verify_staging_release.py'
           python3 -m unittest discover -s deploy -p 'test_staging_loopback.py'
+          bash -n deploy/init_private_staging.sh
           bash -n tests/private-staging-gate.sh
           bash tests/private-staging-gate.sh "$RUNNER_TEMP/hotx-staging-candidate.zip"

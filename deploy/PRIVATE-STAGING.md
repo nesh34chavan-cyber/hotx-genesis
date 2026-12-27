@@ -58,51 +58,27 @@ The intended private staging chain ID is `hotx-staging-01`; it is distinct
 from the existing Android chain and future independently coordinated public
 testnet. Use a brand-new operator-controlled home and fresh consensus keys.
 
-The following is a proposed bootstrap sequence based on the qualified CI
-genesis procedure. It has **not** been executed on a real cloud host. Execute
-only after host and artifact verification, and after an explicit staging
-go-ahead. It does not start the node.
+The host bootstrap now uses a single non-root Linux x86_64 script, also used
+by the CI staging gate. Run only after host and artifact verification and
+explicit staging go-ahead. Python 3.11+ is required. The script pins the exact
+qualified binary SHA256, refuses any existing home, creates new disposable
+fixture keys and genesis, validates genesis, and restricts the generated
+listeners. It does **not** start the node.
 
 ```sh
-(
-set -euo pipefail
-umask 077
-B="$HOME/hotx-release-amd64/hotxd"
-H="$HOME/hotx-staging-01"
-test -x "$B"
-test ! -e "$H" && test ! -L "$H"
-(cd "$HOME/hotx-release-amd64" && sha256sum -c SHA256SUMS)
-"$B" version
-mkdir -m 700 "$H"
-"$B" init staging-01 --chain-id hotx-staging-01 --home "$H" >/dev/null 2>&1
-
-# Plaintext test-backend fixture keys are disposable ONLY: no real assets,
-# no public network, no reuse for independent validators or production.
-"$B" keys add staging-fixture --home "$H" --keyring-backend test >/dev/null 2>&1
-A=$("$B" keys show staging-fixture -a --home "$H" --keyring-backend test)
-G="$H/config/genesis.json"
-jq '.app_state.staking.params.bond_denom="uhotx" |
-    .app_state.mint.params.mint_denom="uhotx" |
-    .app_state.mint.params.inflation_min="0.000000000000000000" |
-    .app_state.mint.params.inflation_max="0.000000000000000000" |
-    .app_state.mint.minter.inflation="0.000000000000000000" |
-    .app_state.crisis.constant_fee.denom="uhotx"' "$G" >"$G.tmp"
-mv "$G.tmp" "$G"
-"$B" genesis add-genesis-account "$A" 2000000000uhotx --home "$H"
-"$B" genesis gentx staging-fixture 1000000000uhotx --chain-id hotx-staging-01 \
-    --keyring-backend test --home "$H" >/dev/null 2>&1
-"$B" genesis collect-gentxs --home "$H"
-"$B" genesis validate-genesis --home "$H"
-sha256sum "$G"
-echo "PASS PRIVATE STAGING GENESIS PREPARATION — NODE NOT STARTED"
-)
+cd ~/hotx-genesis
+bash deploy/init_private_staging.sh --prepare \
+  "$HOME/hotx-release-amd64" "$HOME/hotx-staging-01"
 ```
 
-Stop before process start. Verify and restrict all generated CometBFT and
-Cosmos SDK listener settings (RPC/P2P loopback, API and gRPC disabled,
-metrics disabled), ensure no existing listener collisions, and approve the
-private runtime gate. Then test block progress, exact supply, local settlement,
-restarts and state preservation. One staging validator is not a decentralized
+Do not run this on Termux or with production keys or real assets. If it fails
+after creating the new home, preserve the directory for diagnosis rather than
+rerunning or deleting it. Plaintext test-backend fixture credentials are only
+for this private disposable chain. Keep the staging directory private.
+
+Stop before process start. Verify no existing listener collisions, check the
+host firewall and approve a separate private runtime gate. Then test block progress, exact supply, local
+settlement, restarts and state preservation. One staging validator is not a decentralized
 network. Independent operators, common approved genesis, distinct fresh keys,
 external security review and explicit public-testnet approval are separate
 future requirements.
@@ -111,8 +87,9 @@ future requirements.
 
 The `HOTX Private Staging Gate` workflow downloads the pinned original AMD64
 artifact by ID, re-verifies the full archive and manifest, creates fresh test
-keys in a temporary private home, and runs the staging settlement and restart
-checks. The `deploy/staging_loopback.py` helper refuses an existing non-staging
+keys in a temporary private home through the same bootstrap script, checks
+wrong-binary and existing-home refusal, and runs the staging settlement and
+restart checks. The `deploy/staging_loopback.py` helper refuses an existing non-staging
 chain or nonzero validator state and restricts all named listener settings
 before startup. The runtime gate checks the node's actual TCP and UDP listeners
 and single-validator/zero-peer topology. No cloud server, permanent hosting,
