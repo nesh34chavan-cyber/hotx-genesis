@@ -113,5 +113,18 @@ class GatewayTests(unittest.TestCase):
             gateway.lookup("/tx?hash=0x" + HASH, get)
 
 
+    def test_failed_execution_is_not_success(self):
+        def get(path):
+            if path == "/status":
+                return {"node_info": {"network": gateway.CHAIN},
+                        "sync_info": {"latest_block_height": "7", "latest_block_hash": HASH, "catching_up": False}}
+            if path.startswith("/tx"):
+                return {"hash": TX_HASH, "height": "7", "index": 0, "tx_result": {"code": 12}, "tx": TX}
+            return {"block_id": {"hash": HASH},
+                    "block": {"header": {"height": "7", "chain_id": gateway.CHAIN}, "data": {"txs": [TX]}}}
+        result = gateway.lookup("/tx?hash=0x" + TX_HASH, get)
+        self.assertEqual(result["execution"], "failed")
+        self.assertEqual(result["code"], 12)
+
 if __name__ == "__main__":
     unittest.main()
