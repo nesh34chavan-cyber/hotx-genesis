@@ -32,7 +32,7 @@ class FakeRPC(BaseHTTPRequestHandler):
                     "block": {"header": {"height": "7", "chain_id": gateway.CHAIN},
                               "data": {"txs": [TX if self.server.mode != "mismatch" else "invalid"]}}}
         else:
-            data = {"hash": TX_HASH, "height": "7", "index": 0, "tx_result": {"code": 0}, "tx": TX}
+            data = {"hash": TX_HASH, "height": "7", "index": 0, "tx_result": {"code": 12 if self.server.mode == "failed" else 0}, "tx": TX}
         body = json.dumps({"result": data}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -125,6 +125,18 @@ class GatewayTests(unittest.TestCase):
         result = gateway.lookup("/tx?hash=0x" + TX_HASH, get)
         self.assertEqual(result["execution"], "failed")
         self.assertEqual(result["code"], 12)
+
+
+    def test_http_failed_execution_and_lowercase_hash(self):
+        self.rpc.mode = "failed"
+        status, headers, result = self.request("/tx?hash=0x" + TX_HASH.lower())
+        self.assertEqual(status, 200)
+        self.assertEqual(result["hash"], TX_HASH)
+        self.assertEqual(result["execution"], "failed")
+        self.assertEqual(result["code"], 12)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(self.rpc.requests, ["/status", "/tx?hash=0x" + TX_HASH + "&prove=false", "/block?height=7"])
+
 
 if __name__ == "__main__":
     unittest.main()
