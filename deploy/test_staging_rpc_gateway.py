@@ -100,6 +100,20 @@ class GatewayTests(unittest.TestCase):
         self.rpc.mode = "normal"
         self.assertEqual(self.request("/block?height=8")[0], 502)
 
+    def test_malformed_empty_transaction_lists_refused(self):
+        for value in (False, 0, "", {}):
+            with self.subTest(value=value):
+                block = {"block_id": {"hash": HASH},
+                         "block": {"header": {"height": "7", "chain_id": gateway.CHAIN},
+                                   "data": {"txs": value}}}
+                with self.assertRaises(ValueError):
+                    gateway.block_view(block, "7")
+        for value in (None, []):
+            block = {"block_id": {"hash": HASH},
+                     "block": {"header": {"height": "7", "chain_id": gateway.CHAIN},
+                               "data": {"txs": value}}}
+            self.assertEqual(gateway.block_view(block, "7")["transactions"], 0)
+
     def test_wrong_digest_refused(self):
         def get(path):
             if path == "/status":
