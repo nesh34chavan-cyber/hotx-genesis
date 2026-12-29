@@ -54,7 +54,9 @@ def block_view(result, requested=None):
     header = result["block"]["header"]
     height = header["height"]
     block_hash = result["block_id"]["hash"]
-    txs = result["block"]["data"].get("txs") or []
+    txs = result["block"]["data"]["txs"]
+    if txs is None:
+        txs = []
     require(header["chain_id"] == CHAIN and isinstance(height, str)
             and HEIGHT.fullmatch(height) and (requested is None or height == requested)
             and isinstance(block_hash, str) and HASH.fullmatch(block_hash)
