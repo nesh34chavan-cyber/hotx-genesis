@@ -90,7 +90,8 @@ def lookup(path, get):
     if height == status["height"]:
         require(view["hash"] == status["hash"], "Status/block hash mismatch")
     txs = block["block"]["data"]["txs"]
-    require(isinstance(tx["tx"], str) and index < len(txs) and txs[index] == tx["tx"],
+    require(isinstance(txs, list) and isinstance(tx["tx"], str)
+            and index < len(txs) and txs[index] == tx["tx"],
             "Transaction not included at claimed index")
     require(hashlib.sha256(base64.b64decode(tx["tx"], validate=True)).hexdigest().upper() == tx_hash,
             "Transaction digest mismatch")
