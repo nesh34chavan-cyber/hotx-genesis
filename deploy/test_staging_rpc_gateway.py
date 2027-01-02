@@ -114,6 +114,20 @@ class GatewayTests(unittest.TestCase):
                                "data": {"txs": value}}}
             self.assertEqual(gateway.block_view(block, "7")["transactions"], 0)
 
+    def test_null_block_transactions_reject_claimed_inclusion(self):
+        def get(path):
+            if path == "/status":
+                return {"node_info": {"network": gateway.CHAIN},
+                        "sync_info": {"latest_block_height": "7", "latest_block_hash": HASH, "catching_up": False}}
+            if path.startswith("/tx"):
+                return {"hash": TX_HASH, "height": "7", "index": 0,
+                        "tx_result": {"code": 0}, "tx": TX}
+            return {"block_id": {"hash": HASH},
+                    "block": {"header": {"height": "7", "chain_id": gateway.CHAIN},
+                              "data": {"txs": None}}}
+        with self.assertRaisesRegex(ValueError, "not included"):
+            gateway.lookup("/tx?hash=0x" + TX_HASH, get)
+
     def test_wrong_digest_refused(self):
         def get(path):
             if path == "/status":
